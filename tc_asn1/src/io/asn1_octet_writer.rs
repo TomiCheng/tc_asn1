@@ -1,20 +1,26 @@
 //! An OCTET STRING written in segments as its contents arrive.
 
+use alloc::vec;
 use alloc::vec::Vec;
 use std::io::{self, Write};
 
 use super::Asn1Length;
+use crate::Asn1Write;
 #[cfg(doc)]
 use super::{Asn1BodyWriter, Asn1Writer};
-use crate::Asn1Write;
 
 /// Writes one OCTET STRING whose size is not known in advance, in the
 /// segmented form BER allows, as Bouncy Castle's `BerOctetStringGenerator`
 /// does: [`new`](Self::new) writes the identifier octets and an indefinite
 /// length, the contents taken through `std::io::Write` are cut into segments
-/// of `buffer_size` octets, each a primitive OCTET STRING, and
+/// the size of the buffer `B`, each a primitive OCTET STRING, and
 /// [`finish`](Self::finish) writes the last, shorter segment and the
 /// end-of-contents octets `00 00`.
+///
+/// The buffer is anything that gives `&mut [u8]`: a `Vec<u8>` it owns, the
+/// default, made by [`with_writer`](Self::with_writer) and
+/// [`with_tag`](Self::with_tag), or a buffer the caller lends, which may live
+/// on the stack, given to [`new`](Self::new).
 ///
 /// It writes to any [`Asn1Write`]: an [`Asn1Writer`] for an OCTET STRING at
 /// the top, or an [`Asn1BodyWriter`] for one inside another value, as the
@@ -36,7 +42,8 @@ use crate::Asn1Write;
 /// use tc_asn1::io::{Asn1OctetWriter, Asn1Writer};
 ///
 /// let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-/// let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], 4)?;
+/// let mut buffer = [0u8; 4]; // on the stack
+/// let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], &mut buffer)?;
 /// octets.write_all(b"hello, ")?;
 /// octets.write_all(b"world")?;
 /// octets.finish()?;
@@ -55,7 +62,8 @@ use crate::Asn1Write;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 ///
-/// Inside a `ContentInfo { id-data, [0] { OCTET STRING } }`:
+/// Inside a `ContentInfo { id-data, [0] { OCTET STRING } }`, in segments of
+/// 1000 octets:
 ///
 /// ```
 /// use std::io;
@@ -80,11 +88,11 @@ use crate::Asn1Write;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug)]
-pub struct Asn1OctetWriter<'a, T: Asn1Write> {
+pub struct Asn1OctetWriter<'a, T: Asn1Write, B: AsMut<[u8]> = Vec<u8>> {
     writer: &'a mut T,
-    // The octets of the segment not yet written
-    buffer: Vec<u8>,
-    size: usize,
+    buffer: B,
+    // The octets at the start of `buffer` not yet written
+    filled: usize,
 }
 
 impl<'a, T: Asn1Write> Asn1OctetWriter<'a, T> {
@@ -93,31 +101,33 @@ impl<'a, T: Asn1Write> Asn1OctetWriter<'a, T> {
     /// Castle's `BerOctetStringGenerator`.
     pub const DEFAULT_BUFFER_SIZE: usize = 1000;
 
-    /// [`new`](Self::new) for an OCTET STRING, `24`, in segments of
-    /// [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets. Variable
-    /// time, for public values only.
+    /// [`new`](Self::new) for an OCTET STRING, `24`, with a buffer of
+    /// [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets it
+    /// allocates. Variable time, for public values only.
     pub fn with_writer(writer: &'a mut T) -> io::Result<Self> {
-        Self::new(writer, &[0x24], Self::DEFAULT_BUFFER_SIZE)
+        Self::with_tag(writer, &[0x24])
     }
 
-    /// [`new`](Self::new) under the constructed identifier octets `tag`, in
-    /// segments of [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE)
-    /// octets. Variable time, for public values only.
+    /// [`new`](Self::new) under the constructed identifier octets `tag`, with
+    /// a buffer of [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets
+    /// it allocates. Variable time, for public values only.
     pub fn with_tag(writer: &'a mut T, tag: &[u8]) -> io::Result<Self> {
-        Self::new(writer, tag, Self::DEFAULT_BUFFER_SIZE)
+        Self::new(writer, tag, vec![0u8; Self::DEFAULT_BUFFER_SIZE])
     }
+}
 
+impl<'a, T: Asn1Write, B: AsMut<[u8]>> Asn1OctetWriter<'a, T, B> {
     /// Writes the constructed identifier octets `tag` and an indefinite
     /// length as the next value of `writer`: `24` for an OCTET STRING, or
     /// `A0` for the `[0] IMPLICIT OCTET STRING` that CMS gives encrypted
-    /// content. Segments of `buffer_size` octets follow, universal OCTET
-    /// STRINGs whatever `tag` is.
+    /// content. Segments the size of `buffer` follow, universal OCTET STRINGs
+    /// whatever `tag` is.
     ///
-    /// Under DER or CER, with a `tag` that is not constructed, or with a
-    /// `buffer_size` of 0, it is `io::ErrorKind::InvalidInput` and nothing is
+    /// Under DER or CER, with a `tag` that is not constructed, or with an
+    /// empty `buffer`, it is `io::ErrorKind::InvalidInput` and nothing is
     /// written; other refusals are those of [`Asn1Writer::write_header`] and
     /// [`Asn1Writer::write_len`]. Variable time, for public values only.
-    pub fn new(writer: &'a mut T, tag: &[u8], buffer_size: usize) -> io::Result<Self> {
+    pub fn new(writer: &'a mut T, tag: &[u8], mut buffer: B) -> io::Result<Self> {
         let refused = |message| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         if writer.options().is_canonical() {
             return refused("a segmented OCTET STRING under DER or CER");
@@ -125,53 +135,56 @@ impl<'a, T: Asn1Write> Asn1OctetWriter<'a, T> {
         if tag.first().is_none_or(|first| first & 0x20 == 0) {
             return refused("identifier octets not constructed for a segmented OCTET STRING");
         }
-        if buffer_size == 0 {
+        if buffer.as_mut().is_empty() {
             return refused("segments of no octets");
         }
         writer.write_header(tag)?;
         writer.write_len(Asn1Length::Indefinite)?;
         Ok(Self {
             writer,
-            buffer: Vec::with_capacity(buffer_size),
-            size: buffer_size,
+            buffer,
+            filled: 0,
         })
     }
 
     /// Writes the octets still held as the last segment and the
     /// end-of-contents octets `00 00`, closing the OCTET STRING. Refusals as
-    /// [`Asn1Writer::write_octet`] and [`Asn1Writer::write_foot`]. The octets_
+    /// [`Asn1Writer::write_octet`] and [`Asn1Writer::write_foot`]. The octets
     /// are copied without branching on them; the rest is variable time, for
     /// public values only.
-    pub fn finish(self) -> io::Result<()> {
-        if !self.buffer.is_empty() {
-            write_segment(self.writer, &self.buffer)?;
+    pub fn finish(mut self) -> io::Result<()> {
+        if self.filled > 0 {
+            write_segment(self.writer, &self.buffer.as_mut()[..self.filled])?;
         }
         self.writer.write_foot()
     }
 }
 
-/// Takes the octets into the contents, writing a segment each time
-/// `buffer_size` octets are held, and takes them all or fails. Refusals as
+/// Takes the octets into the contents, writing a segment each time the
+/// buffer is full, and takes them all or fails. Refusals as
 /// [`Asn1Writer::write_octet`]. `flush` flushes the writer underneath without
 /// writing the octets held, so that every segment but the last keeps the
 /// size. The octets are copied without branching on them; the rest is
 /// variable time, for public values only.
-impl<T: Asn1Write> Write for Asn1OctetWriter<'_, T> {
+impl<T: Asn1Write, B: AsMut<[u8]>> Write for Asn1OctetWriter<'_, T, B> {
     fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
+        let buffer = self.buffer.as_mut();
+        let size = buffer.len();
         let mut rest = octets;
         while !rest.is_empty() {
-            if self.buffer.is_empty() && rest.len() >= self.size {
-                let (segment, after) = rest.split_at(self.size);
+            if self.filled == 0 && rest.len() >= size {
+                let (segment, after) = rest.split_at(size);
                 write_segment(self.writer, segment)?;
                 rest = after;
                 continue;
             }
-            let taken = rest.len().min(self.size - self.buffer.len());
-            self.buffer.extend_from_slice(&rest[..taken]);
+            let taken = rest.len().min(size - self.filled);
+            buffer[self.filled..self.filled + taken].copy_from_slice(&rest[..taken]);
+            self.filled += taken;
             rest = &rest[taken..];
-            if self.buffer.len() == self.size {
-                write_segment(self.writer, &self.buffer)?;
-                self.buffer.clear();
+            if self.filled == size {
+                write_segment(self.writer, buffer)?;
+                self.filled = 0;
             }
         }
         Ok(octets.len())
@@ -182,14 +195,13 @@ impl<T: Asn1Write> Write for Asn1OctetWriter<'_, T> {
     }
 }
 
-/// Wipes the octets still held, which [`finish`](Asn1OctetWriter::finish)
-/// would have written, and every segment the buffer held before, so contents
-/// left without `finish` do not stay in memory. With the `zeroize` feature.
-/// Constant time in the octets: it wipes the whole buffer.
+/// Wipes the buffer, owned or lent, which held the contents a segment at a
+/// time, so they do not stay in it. With the `zeroize` feature. Constant time
+/// in the octets: it wipes the whole buffer.
 #[cfg(feature = "zeroize")]
-impl<T: Asn1Write> Drop for Asn1OctetWriter<'_, T> {
+impl<T: Asn1Write, B: AsMut<[u8]>> Drop for Asn1OctetWriter<'_, T, B> {
     fn drop(&mut self) {
-        tc_zeroize::Zeroize::zeroize(&mut self.buffer);
+        tc_zeroize::Zeroize::zeroize(self.buffer.as_mut());
     }
 }
 
@@ -203,6 +215,7 @@ fn write_segment<T: Asn1Write>(writer: &mut T, octets: &[u8]) -> io::Result<()> 
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
     use alloc::vec::Vec;
     use std::io::{self, Write};
 
@@ -239,7 +252,7 @@ mod tests {
         }
         let content: Vec<u8> = (0..10_000u32).map(|i| i as u8).collect();
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-        let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], 4096).unwrap();
+        let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], vec![0u8; 4096]).unwrap();
         let read = io::copy(&mut Trickle(&content), &mut octets).unwrap();
         octets.finish().unwrap();
         writer.flush().unwrap();
@@ -253,7 +266,8 @@ mod tests {
     #[test]
     fn writes_of_any_size_give_segments_of_the_buffer_size() {
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-        let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], 3).unwrap();
+        let mut buffer = [0u8; 3];
+        let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], &mut buffer).unwrap();
         octets.write_all(b"a").unwrap();
         octets.write_all(b"bcdefgh").unwrap();
         octets.write_all(b"").unwrap();
@@ -269,20 +283,19 @@ mod tests {
     #[test]
     fn an_implicit_tag_marks_the_outside_and_the_segments_stay_octet_strings() {
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-        let mut octets = Asn1OctetWriter::new(&mut writer, &[0xA0], 2).unwrap();
+        let mut buffer = [0u8; 2];
+        let mut octets = Asn1OctetWriter::new(&mut writer, &[0xA0], &mut buffer).unwrap();
         octets.write_all(b"abc").unwrap();
         octets.finish().unwrap();
         writer.flush().unwrap();
         assert_eq!(
             writer.into_inner(),
-            [
-                0xA0, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0x00, 0x00
-            ]
+            [0xA0, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0x00, 0x00]
         );
     }
 
     #[test]
-    fn with_writer_and_with_tag_cut_segments_of_1000_octets() {
+    fn with_writer_and_with_tag_allocate_segments_of_1000_octets() {
         let content = [7u8; 2500];
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
         let mut octets = Asn1OctetWriter::with_writer(&mut writer).unwrap();
@@ -307,7 +320,7 @@ mod tests {
     #[test]
     fn no_contents_give_an_empty_segmented_octet_string() {
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-        Asn1OctetWriter::new(&mut writer, &[0x24], 16)
+        Asn1OctetWriter::with_writer(&mut writer)
             .unwrap()
             .finish()
             .unwrap();
@@ -316,25 +329,25 @@ mod tests {
     }
 
     #[test]
-    fn canonical_rules_a_primitive_tag_and_no_buffer_are_refused_with_nothing_written() {
-        let refused = |options: EncodingOptions, tag: &[u8], size: usize| {
+    fn canonical_rules_a_primitive_tag_and_an_empty_buffer_are_refused_with_nothing_written() {
+        let refused = |options: EncodingOptions, tag: &[u8], buffer: &mut [u8]| {
             let mut writer = Asn1Writer::new(Vec::new(), options);
-            let error = Asn1OctetWriter::new(&mut writer, tag, size).unwrap_err();
+            let error = Asn1OctetWriter::new(&mut writer, tag, buffer).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
             writer.flush().unwrap();
             assert!(writer.into_inner().is_empty());
         };
-        refused(EncodingOptions::DER, &[0x24], 16);
-        refused(EncodingOptions::CER, &[0x24], 1000);
-        refused(EncodingOptions::BER, &[0x04], 16);
-        refused(EncodingOptions::BER, &[0x24], 0);
+        refused(EncodingOptions::DER, &[0x24], &mut [0u8; 16]);
+        refused(EncodingOptions::CER, &[0x24], &mut [0u8; 1000]);
+        refused(EncodingOptions::BER, &[0x04], &mut [0u8; 16]);
+        refused(EncodingOptions::BER, &[0x24], &mut []);
     }
 
     #[test]
     fn a_writer_left_without_finish_refuses_to_flush() {
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
         {
-            let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], 2).unwrap();
+            let mut octets = Asn1OctetWriter::with_writer(&mut writer).unwrap();
             octets.write_all(b"abc").unwrap();
         }
         assert_eq!(
@@ -346,9 +359,10 @@ mod tests {
     #[test]
     fn a_body_writer_puts_the_segments_inside_the_value_around_them() {
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
+        let mut buffer = [0u8; 2];
         {
             let mut sequence = writer.write_sequence(Asn1Length::Indefinite).unwrap();
-            let mut octets = Asn1OctetWriter::new(&mut sequence, &[0x24], 2).unwrap();
+            let mut octets = Asn1OctetWriter::new(&mut sequence, &[0x24], &mut buffer).unwrap();
             octets.write_all(b"abc").unwrap();
             octets.finish().unwrap();
         }
@@ -374,5 +388,18 @@ mod tests {
         }
         writer.flush().unwrap();
         assert_eq!(writer.into_inner(), [0x30, 0x00]);
+    }
+
+    #[cfg(feature = "zeroize")]
+    #[test]
+    fn a_buffer_lent_is_wiped_on_drop() {
+        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
+        let mut buffer = [0u8; 8];
+        {
+            let mut octets = Asn1OctetWriter::new(&mut writer, &[0x24], &mut buffer).unwrap();
+            octets.write_all(b"secret").unwrap();
+            octets.finish().unwrap();
+        }
+        assert_eq!(buffer, [0u8; 8]);
     }
 }
