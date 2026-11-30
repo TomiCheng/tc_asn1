@@ -23,10 +23,14 @@
 //! nesting depth and whether DER is being enforced; the encoding side takes
 //! [`EncodingOptions`](crate::EncodingOptions) choosing BER, CER or DER.
 
+#[cfg(feature = "std")]
+mod asn1_write;
 mod decode;
 pub(crate) mod encode;
 mod tagged;
 
+#[cfg(feature = "std")]
+pub use asn1_write::Asn1Write;
 pub use decode::{Decode, DecodeContent, DecodeInner};
 pub use encode::{Encode, EncodeContent, EncodeTagged};
 pub use tagged::Tagged;

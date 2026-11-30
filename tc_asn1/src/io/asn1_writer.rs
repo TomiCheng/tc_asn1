@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use super::Asn1Length;
 use crate::asn1_ref::parse_tag;
 use crate::traits::encode::{len_octets, write_len};
-use crate::{Encode, EncodingOptions, EncodingType};
+use crate::{Asn1Write, Encode, EncodingOptions, EncodingType};
 
 // A call the state of its level does not allow; nothing is written for it
 fn misuse(message: &'static str) -> io::Error {
@@ -714,6 +714,12 @@ pub struct Asn1BodyWriter<'a, W> {
 }
 
 impl<W: Write> Asn1BodyWriter<'_, W> {
+    /// [`Asn1Writer::options`]: the rules every value is written under.
+    /// Constant time.
+    pub fn options(&self) -> &EncodingOptions {
+        &self.writer.options
+    }
+
     /// [`Asn1Writer::write_header`] for the values of this body.
     pub fn write_header(&mut self, tag: &[u8]) -> io::Result<()> {
         self.writer.header_at(self.level, tag)
@@ -809,6 +815,70 @@ impl<W: Write> Write for Asn1BodyWriter<'_, W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.writer.guarded(|writer| writer.inner.flush())
+    }
+}
+
+/// The writer itself, for values at the top.
+impl<W: Write> Asn1Write for Asn1Writer<W> {
+    type Body<'a>
+        = Asn1BodyWriter<'a, W>
+    where
+        Self: 'a;
+
+    fn options(&self) -> &EncodingOptions {
+        Asn1Writer::options(self)
+    }
+
+    fn write_header(&mut self, tag: &[u8]) -> io::Result<()> {
+        Asn1Writer::write_header(self, tag)
+    }
+
+    fn write_len(&mut self, length: Asn1Length) -> io::Result<()> {
+        Asn1Writer::write_len(self, length)
+    }
+
+    fn write_body(&mut self) -> io::Result<Asn1BodyWriter<'_, W>> {
+        Asn1Writer::write_body(self)
+    }
+
+    fn write_foot(&mut self) -> io::Result<()> {
+        Asn1Writer::write_foot(self)
+    }
+
+    fn write_value<T: Encode + ?Sized>(&mut self, value: &T) -> io::Result<()> {
+        Asn1Writer::write_value(self, value)
+    }
+}
+
+/// A body, for values inside the value it belongs to.
+impl<W: Write> Asn1Write for Asn1BodyWriter<'_, W> {
+    type Body<'a>
+        = Asn1BodyWriter<'a, W>
+    where
+        Self: 'a;
+
+    fn options(&self) -> &EncodingOptions {
+        Asn1BodyWriter::options(self)
+    }
+
+    fn write_header(&mut self, tag: &[u8]) -> io::Result<()> {
+        Asn1BodyWriter::write_header(self, tag)
+    }
+
+    fn write_len(&mut self, length: Asn1Length) -> io::Result<()> {
+        Asn1BodyWriter::write_len(self, length)
+    }
+
+    fn write_body(&mut self) -> io::Result<Asn1BodyWriter<'_, W>> {
+        Asn1BodyWriter::write_body(self)
+    }
+
+    fn write_foot(&mut self) -> io::Result<()> {
+        Asn1BodyWriter::write_foot(self)
+    }
+
+    fn write_value<T: Encode + ?Sized>(&mut self, value: &T) -> io::Result<()> {
+        Asn1BodyWriter::write_value(self, value)
     }
 }
 
