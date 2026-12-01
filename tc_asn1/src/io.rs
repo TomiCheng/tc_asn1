@@ -24,6 +24,8 @@
 //!
 //! Available with the `std` feature.
 
+mod asn1_bit_string_reader;
+mod asn1_bit_string_writer;
 mod asn1_length;
 mod asn1_octet_reader;
 mod asn1_octet_writer;
@@ -33,6 +35,8 @@ mod asn1_tag;
 mod asn1_write;
 mod asn1_writer;
 
+pub use asn1_bit_string_reader::Asn1BitStringReader;
+pub use asn1_bit_string_writer::Asn1BitStringWriter;
 pub use asn1_length::Asn1Length;
 pub use asn1_octet_reader::Asn1OctetReader;
 pub use asn1_octet_writer::Asn1OctetWriter;
