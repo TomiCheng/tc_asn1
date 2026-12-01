@@ -638,7 +638,7 @@ impl<R: Read> Asn1Reader<R> {
         })
     }
 
-    fn header_at(&mut self, level: usize) -> io::Result<Option<Asn1Tag>> {
+    pub(super) fn header_at(&mut self, level: usize) -> io::Result<Option<Asn1Tag>> {
         self.guarded(|reader| {
             reader.expect(level, ALL_STEPS, "")?;
             reader.close(level)?;
@@ -657,7 +657,7 @@ impl<R: Read> Asn1Reader<R> {
         })
     }
 
-    fn len_at(&mut self, level: usize) -> io::Result<Asn1Length> {
+    pub(super) fn len_at(&mut self, level: usize) -> io::Result<Asn1Length> {
         self.guarded(|reader| {
             let current = reader.expect(level, &[Step::Len], "read_len right after read_header")?;
             let length = reader.read_length(&mut Vec::new())?;
@@ -669,7 +669,7 @@ impl<R: Read> Asn1Reader<R> {
         })
     }
 
-    fn body_at(&mut self, level: usize) -> io::Result<()> {
+    pub(super) fn body_at(&mut self, level: usize) -> io::Result<()> {
         self.guarded(|reader| {
             reader.expect(level, &[Step::Body], "read_body right after read_len, once")?;
             reader.open_body(level)
@@ -729,7 +729,7 @@ impl<R: Read> Asn1Reader<R> {
         Ok(Some(value))
     }
 
-    fn raw_at(&mut self, level: usize, buf: &mut [u8]) -> io::Result<usize> {
+    pub(super) fn raw_at(&mut self, level: usize, buf: &mut [u8]) -> io::Result<usize> {
         self.guarded(|reader| {
             if reader.levels.len() != level + 1 || reader.levels[level].step != Step::Header {
                 return Err(misuse(

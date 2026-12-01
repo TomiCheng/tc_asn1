@@ -2,6 +2,45 @@
 
 All notable changes to `tc_asn1` are documented in this file.
 
+## 0.1.5 - Unreleased
+
+### Added
+
+- `Asn1Write`, behind the `std` feature: the steps of writing the next value
+  that `io::Asn1Writer` and `io::Asn1BodyWriter` share, `options`,
+  `write_header`, `write_len`, `write_body`, `write_foot` and `write_value`,
+  with the body as the associated type `Body<'a>`, so code that writes values
+  takes either the writer, for a value at the top, or a body, for a value
+  inside another. Both implement it, and other writers may too. The helpers
+  that open a value in one call, from `write_sequence` to
+  `write_bit_string`, stay on the two types alone.
+- `io::Asn1OctetWriter`: an OCTET STRING whose size is not known in advance,
+  written in the segmented form BER allows, as Bouncy Castle's
+  `BerOctetStringGenerator` does. `new` writes the constructed identifier
+  octets it is given, `24`, or `A0` for the `[0] IMPLICIT OCTET STRING` of
+  CMS encrypted content, and an indefinite length; the contents taken
+  through `std::io::Write` are cut into segments the size of its buffer,
+  each a primitive OCTET STRING, and `finish` writes the last segment and
+  the end-of-contents octets. The buffer is a type parameter, anything that
+  gives `&mut [u8]`: one the caller lends, which may live on the stack, or a
+  `Vec<u8>`, the default, which `with_writer` and `with_tag` allocate with
+  1000 octets. It writes to any `Asn1Write`, so the same type writes an
+  OCTET STRING at the top or inside another value. DER and CER, which
+  cannot segment contents of unknown length, a `tag` that is not
+  constructed and an empty buffer are refused with nothing written. A
+  writer dropped without `finish` leaves its value open, which the writer
+  refuses at its next call, rather than closing contents cut short; with the
+  `zeroize` feature its buffer, owned or lent, is wiped on drop.
+- `io::Asn1BodyWriter::options`, the rules the body is written under, as
+  `io::Asn1Writer::options` gives them.
+
+### Compatibility
+
+- Additive. The released methods of `io::Asn1Writer` and
+  `io::Asn1BodyWriter` keep their signatures and behaviour; `Asn1Write`
+  repeats some of them, so a call on either type resolves to its own method
+  whether or not the trait is in scope. Without `std` the crate is unchanged.
+
 ## 0.1.4 - 2026-11-11
 
 ### Added
