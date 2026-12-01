@@ -148,7 +148,7 @@ pub use error::Asn1Error;
 
 pub use tagging::{Explicit, Implicit};
 #[cfg(feature = "std")]
-pub use traits::Asn1Write;
+pub use traits::{Asn1Read, Asn1Write};
 pub use traits::{Decode, DecodeContent, DecodeInner, Encode, EncodeContent, EncodeTagged, Tagged};
 pub use universal::tag;
 pub use universal::{

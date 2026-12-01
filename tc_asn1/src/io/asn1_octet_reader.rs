@@ -1,11 +1,10 @@
 //! An OCTET STRING read as one stream, whether primitive or segmented.
 
-use alloc::vec;
-use alloc::vec::Vec;
 use std::io::{self, Read};
 
+use crate::{Asn1Error, Asn1Read};
+#[cfg(doc)]
 use super::Asn1Reader;
-use crate::Asn1Error;
 
 /// Reads the contents of one OCTET STRING as a single stream through
 /// `std::io::Read`, whether it is primitive or in the segmented form BER
@@ -13,12 +12,12 @@ use crate::Asn1Error;
 /// end-of-contents octets of the segments are taken out, and the octets of
 /// their contents go straight into the caller's buffer.
 ///
-/// It reads through the steps of the [`Asn1Reader`] it is given, so the
-/// reader keeps its place: once [`read`](Read::read) gives 0, the value has
-/// been read to its end, and the next read of the reader goes on after it.
-/// Left before its end, the value is skipped by that next read. Each segment
-/// is held to the reader's limits like any value. Reading is variable time,
-/// for public values only.
+/// It reads through the steps of any [`Asn1Read`], such as an
+/// [`Asn1Reader`], at the level its cursor is at, at the top or inside
+/// another value, so the reader keeps its place: once
+/// [`read`](Read::read) gives 0, the value has been read to its end and the
+/// cursor is at its level again. Each segment is held to the reader's limits
+/// like any value. Reading is variable time, for public values only.
 ///
 /// Available with the `std` feature.
 ///
@@ -43,19 +42,18 @@ use crate::Asn1Error;
 /// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Debug)]
-pub struct Asn1OctetReader<'a, R: Read> {
-    reader: &'a mut Asn1Reader<R>,
-    // The level whose octets are read next: the contents of the primitive
-    // value or of the segment in progress
-    octets: Option<usize>,
-    // The levels of the segmented values around those octets, innermost last
-    segmented: Vec<usize>,
+pub struct Asn1OctetReader<'a, T: Asn1Read> {
+    reader: &'a mut T,
+    // Whether the cursor is in the contents of a primitive value to read
+    in_octets: bool,
+    // The segmented values the cursor is inside: 0 once the value is read
+    depth: usize,
 }
 
-impl<'a, R: Read> Asn1OctetReader<'a, R> {
+impl<'a, T: Asn1Read> Asn1OctetReader<'a, T> {
     /// [`new`](Self::new) for an OCTET STRING, `04` or `24`. Variable time,
     /// for public values only.
-    pub fn with_reader(reader: &'a mut Asn1Reader<R>) -> io::Result<Self> {
+    pub fn with_reader(reader: &'a mut T) -> io::Result<Self> {
         Self::new(reader, &[0x24])
     }
 
@@ -69,11 +67,10 @@ impl<'a, R: Read> Asn1OctetReader<'a, R> {
     /// A `tag` that is not constructed is `io::ErrorKind::InvalidInput`,
     /// with nothing read. No value left is `io::ErrorKind::UnexpectedEof`;
     /// another tag is [`Asn1Error::UnexpectedTag`], as
-    /// `io::ErrorKind::InvalidData`, read by then, so the next read of the
-    /// reader skips the value. Other errors are those of
-    /// [`Asn1Reader::read_header`] and [`Asn1Reader::read_len`]. Variable
-    /// time, for public values only.
-    pub fn new(reader: &'a mut Asn1Reader<R>, tag: &[u8]) -> io::Result<Self> {
+    /// `io::ErrorKind::InvalidData`. Other errors are those of
+    /// [`Asn1Read::read_header`] and [`Asn1Read::read_len`]. Variable time,
+    /// for public values only.
+    pub fn new(reader: &'a mut T, tag: &[u8]) -> io::Result<Self> {
         let Some((&first, rest)) = tag.split_first().filter(|(first, _)| *first & 0x20 != 0)
         else {
             return Err(io::Error::new(
@@ -82,7 +79,7 @@ impl<'a, R: Read> Asn1OctetReader<'a, R> {
             ));
         };
         let read = reader
-            .header_at(0)?
+            .read_header()?
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
         let read = read.as_bytes();
         let constructed = if read == tag {
@@ -92,20 +89,11 @@ impl<'a, R: Read> Asn1OctetReader<'a, R> {
         } else {
             return Err(unexpected_tag());
         };
-        reader.len_at(0)?;
-        reader.body_at(0)?;
-        Ok(if constructed {
-            Self {
-                reader,
-                octets: None,
-                segmented: vec![1],
-            }
-        } else {
-            Self {
-                reader,
-                octets: Some(1),
-                segmented: Vec::new(),
-            }
+        reader.read_len()?;
+        Ok(Self {
+            reader,
+            in_octets: !constructed,
+            depth: usize::from(constructed),
         })
     }
 }
@@ -113,40 +101,37 @@ impl<'a, R: Read> Asn1OctetReader<'a, R> {
 /// Gives the octets of the contents, the octets of each segment in turn,
 /// and 0 once the value has been read to its end. A segment that is not an
 /// OCTET STRING is [`Asn1Error::UnexpectedTag`], as
-/// `io::ErrorKind::InvalidData`; other errors are those of the reader, after
-/// which it fails. Variable time, for public values only.
-impl<R: Read> Read for Asn1OctetReader<'_, R> {
+/// `io::ErrorKind::InvalidData`; other errors are those of the reader.
+/// Variable time, for public values only.
+impl<T: Asn1Read> Read for Asn1OctetReader<'_, T> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
         loop {
-            if let Some(level) = self.octets {
-                let read = self.reader.raw_at(level, buf)?;
+            if self.in_octets {
+                let read = self.reader.read_body(buf)?;
                 if read > 0 {
                     return Ok(read);
                 }
-                self.octets = None;
+                self.in_octets = false;
             }
-            let Some(&level) = self.segmented.last() else {
+            if self.depth == 0 {
                 return Ok(0);
-            };
-            match self.reader.header_at(level)? {
-                None => {
-                    self.segmented.pop();
-                }
+            }
+            match self.reader.read_header()? {
+                None => self.depth -= 1,
                 Some(tag) => {
                     let constructed = match tag.as_bytes() {
                         [0x04] => false,
                         [0x24] => true,
                         _ => return Err(unexpected_tag()),
                     };
-                    self.reader.len_at(level)?;
-                    self.reader.body_at(level)?;
+                    self.reader.read_len()?;
                     if constructed {
-                        self.segmented.push(level + 1);
+                        self.depth += 1;
                     } else {
-                        self.octets = Some(level + 1);
+                        self.in_octets = true;
                     }
                 }
             }
@@ -165,11 +150,11 @@ mod tests {
     use std::io::{self, Read, Write};
 
     use super::Asn1OctetReader;
-    use crate::io::{Asn1OctetWriter, Asn1Reader, Asn1Writer};
-    use crate::{Asn1Integer, DecodingOptions, EncodingOptions};
+    use crate::io::{Asn1Length, Asn1OctetWriter, Asn1Reader, Asn1Writer};
+    use crate::{Asn1Integer, Asn1Read, Asn1Write, DecodingOptions, EncodingOptions};
 
     // Reads to the end, `chunk` octets at a time
-    fn read_all(octets: &mut Asn1OctetReader<'_, &[u8]>, chunk: usize) -> Vec<u8> {
+    fn read_all<T: Asn1Read>(octets: &mut Asn1OctetReader<'_, T>, chunk: usize) -> Vec<u8> {
         let mut contents = Vec::new();
         let mut buffer = vec![0u8; chunk];
         loop {
@@ -182,11 +167,15 @@ mod tests {
     }
 
     #[test]
-    fn a_primitive_value_is_read_whole() {
-        let encoding = [0x04, 0x03, b'a', b'b', b'c'];
+    fn a_primitive_value_is_read_whole_and_the_reader_goes_on() {
+        let encoding = [0x04, 0x03, b'a', b'b', b'c', 0x02, 0x01, 0x05];
         let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
         let mut octets = Asn1OctetReader::with_reader(&mut reader).unwrap();
         assert_eq!(read_all(&mut octets, 2), b"abc");
+        assert_eq!(
+            reader.read_value::<Asn1Integer>().unwrap(),
+            Some(Asn1Integer::from(5))
+        );
     }
 
     #[test]
@@ -210,17 +199,28 @@ mod tests {
     }
 
     #[test]
-    fn what_the_writer_segments_the_reader_puts_back_together() {
+    fn what_the_writer_segments_inside_a_value_the_reader_puts_back_together() {
         let content: Vec<u8> = (0..10_000u32).map(|i| i as u8).collect();
         let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
+        writer.write_header(&[0x30]).unwrap();
+        writer.write_len(Asn1Length::Indefinite).unwrap();
         let mut octets = Asn1OctetWriter::new(&mut writer, &[0xA0], vec![0u8; 333]).unwrap();
         octets.write_all(&content).unwrap();
         octets.finish().unwrap();
+        writer.write_value(&Asn1Integer::from(9)).unwrap();
+        writer.write_foot().unwrap();
         let encoding = writer.into_inner();
 
         let mut reader = Asn1Reader::new(encoding.as_slice(), DecodingOptions::default());
+        reader.read_header().unwrap();
+        reader.read_len().unwrap();
         let mut octets = Asn1OctetReader::new(&mut reader, &[0xA0]).unwrap();
         assert_eq!(read_all(&mut octets, 4096), content);
+        assert_eq!(
+            reader.read_value::<Asn1Integer>().unwrap(),
+            Some(Asn1Integer::from(9))
+        );
+        assert!(reader.read_header().unwrap().is_none());
     }
 
     #[test]

@@ -1,71 +1,56 @@
-//! The steps [`Asn1Writer`] and [`Asn1BodyWriter`] share.
+//! The steps of writing encoded values one after another.
 
 use std::io;
 
 use crate::io::Asn1Length;
-#[cfg(doc)]
-use crate::io::{Asn1BodyWriter, Asn1Writer};
 use crate::{Encode, EncodingOptions};
 
-/// The steps of writing the next value that [`Asn1Writer`] and
-/// [`Asn1BodyWriter`] share, so code that writes values, such as
-/// [`Asn1OctetWriter`](crate::io::Asn1OctetWriter), takes either: the writer
-/// itself for a value at the top, or a body for a value inside another.
+/// The steps of writing encoded values, a cursor that moves through the
+/// output one value at a time and keeps the nesting itself: there is no
+/// separate object for the contents of a constructed value.
 ///
-/// Each method is the one of the same name on [`Asn1Writer`], for the level
-/// the implementor writes at, with its refusals and timing. Other writers
-/// may implement it too, such as one that counts or logs what passes
-/// through it on its way to one of these.
+/// A value is written in steps, [`write_header`](Self::write_header) for its
+/// identifier octets, [`write_len`](Self::write_len) for its length and then
+/// its contents: [`write_body`](Self::write_body) for the octets of a
+/// primitive value, or, for a constructed one, the values inside it, written
+/// with the same steps. A definite length closes its value once its contents
+/// are written; an indefinite one is closed with
+/// [`write_foot`](Self::write_foot). Either way the cursor is back at the
+/// level around the value. [`write_value`](Self::write_value) writes a value
+/// whole.
 ///
 /// Available with the `std` feature.
-///
-/// ```
-/// use tc_asn1::io::{Asn1Length, Asn1Writer};
-/// use tc_asn1::{Asn1Integer, Asn1Write, EncodingOptions};
-///
-/// // Two INTEGERs as the next values, wherever they go
-/// fn serials(out: &mut impl Asn1Write) -> std::io::Result<()> {
-///     out.write_value(&Asn1Integer::from(1))?;
-///     out.write_value(&Asn1Integer::from(2))
-/// }
-///
-/// let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::DER);
-/// serials(&mut writer)?;
-/// serials(&mut writer.write_sequence(Asn1Length::Definite(6))?)?;
-/// writer.flush()?;
-/// assert_eq!(
-///     writer.into_inner(),
-///     [
-///         0x02, 0x01, 0x01, 0x02, 0x01, 0x02, // at the top
-///         0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02, // in a SEQUENCE
-///     ]
-/// );
-/// # Ok::<(), std::io::Error>(())
-/// ```
 pub trait Asn1Write {
-    /// The body [`write_body`](Self::write_body) and the helpers that open a
-    /// value give: values written with the same steps, or octets through
-    /// `std::io::Write`. [`Asn1Writer`] and [`Asn1BodyWriter`] give an
-    /// [`Asn1BodyWriter`].
-    type Body<'a>: Asn1Write + io::Write
-    where
-        Self: 'a;
-
-    /// [`Asn1Writer::options`]. Constant time.
+    /// The rules every value is written under. Constant time.
     fn options(&self) -> &EncodingOptions;
 
-    /// [`Asn1Writer::write_header`]. Variable time, for public values only.
+    /// Writes the identifier octets `tag` of the next value at the current
+    /// level. Variable time, for public values only.
     fn write_header(&mut self, tag: &[u8]) -> io::Result<()>;
 
-    /// [`Asn1Writer::write_len`]. Variable time, for public values only.
+    /// Writes the length octets of the value whose header was just written.
+    /// For a constructed value, the cursor is inside it from then on.
+    /// Variable time, for public values only.
     fn write_len(&mut self, length: Asn1Length) -> io::Result<()>;
 
-    /// [`Asn1Writer::write_body`]. Variable time, for public values only.
-    fn write_body(&mut self) -> io::Result<Self::Body<'_>>;
+    /// Writes `buf` whole as contents of the primitive value whose length was
+    /// just written, or fails with nothing of it written. Called again, it
+    /// goes on where the last call stopped. Variable time, for public values
+    /// only.
+    fn write_body(&mut self, buf: &[u8]) -> io::Result<()>;
 
-    /// [`Asn1Writer::write_foot`]. Variable time, for public values only.
+    /// Writes the end-of-contents octets `00 00`, closing the constructed
+    /// value of indefinite length the cursor is inside, so the cursor is at
+    /// the level of that value again. Variable time, for public values only.
     fn write_foot(&mut self) -> io::Result<()>;
 
-    /// [`Asn1Writer::write_value`]. Variable time, for public values only.
+    /// Encodes `value` and writes its whole TLV as the next value at the
+    /// current level. Variable time, for public values only.
     fn write_value<T: Encode + ?Sized>(&mut self, value: &T) -> io::Result<()>;
+
+    /// Flushes the writer underneath, pushing out what is written so far,
+    /// also while a value is still open, as for contents streamed to a peer.
+    /// It checks nothing about the values. Variable time, for public values
+    /// only.
+    fn flush(&mut self) -> io::Result<()>;
 }

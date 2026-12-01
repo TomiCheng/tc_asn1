@@ -24,11 +24,15 @@
 //! [`EncodingOptions`](crate::EncodingOptions) choosing BER, CER or DER.
 
 #[cfg(feature = "std")]
+mod asn1_read;
+#[cfg(feature = "std")]
 mod asn1_write;
 mod decode;
 pub(crate) mod encode;
 mod tagged;
 
+#[cfg(feature = "std")]
+pub use asn1_read::Asn1Read;
 #[cfg(feature = "std")]
 pub use asn1_write::Asn1Write;
 pub use decode::{Decode, DecodeContent, DecodeInner};
