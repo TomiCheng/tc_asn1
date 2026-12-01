@@ -7,14 +7,23 @@ what that cannot do:
 
 - reading exactly one value from a stream, a socket or a file of values one
   after another, and leaving what follows it unread;
-- data larger than memory, such as a CRL of millions of entries;
+- data larger than memory, such as a CRL of millions of entries or CMS
+  content of several gigabytes;
 - input that is not trusted, whose lengths are checked before anything is
   held for them;
 - output produced as it goes.
 
 ```toml
 [dependencies]
-tc_asn1 = { version = "0.1", features = ["std"] }
+tc_asn1 = { version = "0.2", features = ["std"] }
+```
+
+`Asn1Reader` and `Asn1Writer` are cursors: they move through the encoding
+one value at a time and keep the nesting themselves. Their steps are the
+methods of the `Asn1Read` and `Asn1Write` traits, so bring those into scope:
+
+```rust
+use tc_asn1::io::{Asn1Read, Asn1Write};
 ```
 
 ## Reading
@@ -22,14 +31,14 @@ tc_asn1 = { version = "0.1", features = ["std"] }
 ### One value at a time
 
 `read_value` reads the next value whole and decodes it; `None` means the
-input ended between values. Nothing past the value is read, so the next call,
-or other code, starts right after it.
+level, here the input, ended. Nothing past the value is read, so the next
+call, or other code, starts right after it.
 
 ```rust
 use std::fs::File;
 use std::io::BufReader;
 
-use tc_asn1::io::Asn1Reader;
+use tc_asn1::io::{Asn1Read, Asn1Reader};
 use tc_asn1::{Asn1Integer, DecodingOptions};
 
 let file = BufReader::new(File::open("serials.der")?);
@@ -65,70 +74,55 @@ are read. To stream a value larger than the default, raise the limit.
 
 ### In steps
 
-A value is made of a header, a length and a body. `read_header`, `read_len`
-and `read_body` read them one at a time; `read_body` gives an `Asn1Body`
-that cannot read past the value, with the same methods for the values
-inside it and `std::io::Read` for its octets.
+A value is made of a header, a length and contents. `read_header` reads the
+identifier octets and `read_len` the length. Then:
 
-```rust
-let tag = reader.read_header()?.expect("a value");
-let length = reader.read_len()?;
-let mut body = reader.read_body()?;
-std::io::copy(&mut body, &mut out)?;
-```
-
-`read` gives whichever part comes next, for a loop that matches on them:
-
-```rust
-use tc_asn1::io::Asn1Item;
-
-while let Some(item) = reader.read()? {
-    match item {
-        Asn1Item::Header(tag) => println!("tag {:02X?}", tag.as_bytes()),
-        Asn1Item::Len(length) => println!("len {length:?}"),
-        Asn1Item::Body(mut body) => { /* values or octets */ }
-    }
-}
-```
-
-A value need not be read to its end: the next read of the same level skips
-what is left of it.
-
-### Helpers
-
-`read_sequence`, `read_set`, `read_constructed`, `read_octet` and
-`read_bit_string` read the header and length of a value that must carry the
-expected tag and give its body. Another tag is `UnexpectedTag`, and the
-reader goes on past that value.
+- the contents of a primitive value are read with `read_body` into a buffer
+  of the caller's, as `std::io::Read` does, 0 at their end;
+- for a constructed value, the cursor is inside it: the next `read_header`
+  reads the first value inside, and at the end of those values it gives
+  `None` and the cursor is back at the level around them.
 
 A SEQUENCE OF too many entries to hold, taken one at a time:
 
 ```rust
-let mut entries = reader.read_sequence()?.expect("a SEQUENCE");
-while let Some(serial) = entries.read_value::<Asn1Integer>()? {
+reader.read_header()?.expect("a SEQUENCE");
+reader.read_len()?;
+while let Some(serial) = reader.read_value::<Asn1Integer>()? {
     println!("{serial}");
 }
+// `None`: the SEQUENCE ended, and the cursor is after it
 ```
 
-A large OCTET STRING copied to a file without holding it:
+A value need not be read to its end: the next read at its level skips what is
+left of it.
+
+### A large OCTET STRING
+
+`Asn1OctetReader` reads the contents of one OCTET STRING as a single
+`std::io::Read`, whether primitive or in the segmented form BER allows, so
+CMS content of any size is copied without holding it:
 
 ```rust
-let mut contents = reader.read_octet()?.expect("an OCTET STRING");
+use tc_asn1::io::Asn1OctetReader;
+
+let mut contents = Asn1OctetReader::with_reader(&mut reader)?;
 std::io::copy(&mut contents, &mut File::create("content.bin")?)?;
 ```
 
+It works at the level the cursor is at, so it reads an OCTET STRING inside
+other values too; `new` takes the identifier octets to expect, `A0` for the
+`[0] IMPLICIT OCTET STRING` of CMS encrypted content.
+
 ### Encodings inside OCTET STRING and BIT STRING
 
-An OCTET STRING or a BIT STRING often carries an encoding of its own, such
-as the value of an X.509 extension or the public key of a certificate. Its
-body reads as values too. `read_bit_string` reads the count of unused bits
-first:
+To the cursor, the contents of a primitive value are octets. An encoding an
+OCTET STRING or a BIT STRING carries, such as the value of an X.509
+extension or the public key of a certificate, is read whole and decoded:
 
 ```rust
-let (unused, mut key) = spki.read_bit_string()?.expect("a BIT STRING");
-let mut rsa = key.read_sequence()?.expect("an RSAPublicKey");
-let modulus = rsa.read_value::<Asn1Integer>()?;
-let exponent = rsa.read_value::<Asn1Integer>()?;
+let key = reader.read_value::<Asn1BitString>()?.expect("a BIT STRING");
+let rsa = RsaPublicKey::decode_der(key.as_bytes(), &options)?;
 ```
 
 ### Data of unknown structure
@@ -136,19 +130,19 @@ let exponent = rsa.read_value::<Asn1Integer>()?;
 Walking every value, as `openssl asn1parse` does:
 
 ```rust
-use std::io::Read;
-
-use tc_asn1::io::Asn1Body;
-
-fn dump<R: Read>(body: &mut Asn1Body<'_, R>, indent: usize) -> std::io::Result<()> {
-    while let Some(tag) = body.read_header()? {
-        let length = body.read_len()?;
-        println!("{:indent$}{:02X?} {length:?}", "", tag.as_bytes());
-        if tag.is_constructed() {
-            dump(&mut body.read_body()?, indent + 2)?;
+let mut depth = 0;
+loop {
+    match reader.read_header()? {
+        Some(tag) => {
+            let length = reader.read_len()?;
+            println!("{:indent$}{:02X?} {length:?}", "", tag.as_bytes(), indent = depth * 2);
+            if tag.is_constructed() {
+                depth += 1;
+            }
         }
+        None if depth == 0 => break,
+        None => depth -= 1,
     }
-    Ok(())
 }
 ```
 
@@ -157,64 +151,80 @@ fn dump<R: Read>(body: &mut Asn1Body<'_, R>, indent: usize) -> std::io::Result<(
 ### One value at a time
 
 `write_value` encodes a value under the rules the writer was created with and
-writes it whole. `flush` comes last: it checks that every value is closed.
+writes it whole. `finish` comes last: it checks that every value is closed,
+flushes the writer underneath and gives it back. `flush` pushes out what is
+written so far, also while a value is open.
 
 ```rust
-use tc_asn1::io::Asn1Writer;
+use tc_asn1::io::{Asn1Write, Asn1Writer};
 use tc_asn1::{Asn1Integer, EncodingOptions};
 
 let mut writer = Asn1Writer::new(BufWriter::new(file), EncodingOptions::DER);
 writer.write_value(&Asn1Integer::from(5))?;
-writer.flush()?;
+let file = writer.finish()?;
 ```
 
 ### In steps
 
-`write_header`, `write_len` and `write_body` write a value part by part, and
-the helpers `write_sequence`, `write_set`, `write_constructed`,
-`write_octet` and `write_bit_string` take the three steps at once. A body
-writes values with the same methods and octets through `std::io::Write`.
+`write_header` writes the identifier octets and `write_len` the length.
+Then the contents of a primitive value are written with `write_body`, which
+may be called again for the next part, and for a constructed value the cursor
+is inside it, so the values written next go into it.
 
 A definite length closes its value once its contents are written, and
 nothing is written past it:
 
 ```rust
-let mut sequence = writer.write_sequence(Asn1Length::Definite(6))?;
-sequence.write_value(&Asn1Integer::from(1))?;
-sequence.write_value(&Asn1Integer::from(2))?;
+writer.write_header(&[0x30])?;
+writer.write_len(Asn1Length::Definite(6))?;
+writer.write_value(&Asn1Integer::from(1))?;
+writer.write_value(&Asn1Integer::from(2))?;
+// The SEQUENCE is closed; the cursor is after it
 ```
 
 An indefinite length, BER or CER only, is closed with `write_foot`, so the
 size need not be known in advance:
 
 ```rust
-{
-    let mut entries = writer.write_sequence(Asn1Length::Indefinite)?;
-    for entry in source {
-        entries.write_value(&entry)?;
-    }
+writer.write_header(&[0x30])?;
+writer.write_len(Asn1Length::Indefinite)?;
+for entry in source {
+    writer.write_value(&entry)?;
 }
 writer.write_foot()?;
 ```
 
-DER needs every length in advance. When the contents were encoded
-beforehand, say to a file, the length is the size of that file, and the
-octets are copied in as they are:
+A primitive value of known size, written as its contents arrive:
 
 ```rust
-let size = std::fs::metadata("entries.der")?.len() as usize;
-let mut sequence = writer.write_sequence(Asn1Length::Definite(size))?;
-std::io::copy(&mut File::open("entries.der")?, &mut sequence)?;
+let size = source.metadata()?.len() as usize;
+writer.write_header(&[0x04])?;
+writer.write_len(Asn1Length::Definite(size))?;
+let mut buffer = [0u8; 32 * 1024];
+loop {
+    let read = source.read(&mut buffer)?;
+    if read == 0 {
+        break;
+    }
+    writer.write_body(&buffer[..read])?;
+}
 ```
 
-A BIT STRING carrying an encoding:
+### A large OCTET STRING of unknown size
+
+`Asn1OctetWriter` writes an OCTET STRING in the segmented form BER allows, so
+the size need not be known: it takes the contents through `std::io::Write`
+and cuts them into segments the size of its buffer. `finish` closes it.
 
 ```rust
-let mut key = writer.write_bit_string(0, 8)?;
-let mut rsa = key.write_sequence(Asn1Length::Definite(6))?;
-rsa.write_value(&Asn1Integer::from(5))?;
-rsa.write_value(&Asn1Integer::from(3))?;
+use tc_asn1::io::Asn1OctetWriter;
+
+let mut contents = Asn1OctetWriter::with_writer(&mut writer)?;
+std::io::copy(&mut File::open("content.bin")?, &mut contents)?;
+contents.finish()?;
 ```
+
+DER needs the length first; write a primitive OCTET STRING in steps then.
 
 ## Errors
 
@@ -230,3 +240,6 @@ Every level of a reader or a writer keeps a state machine.
 - A value read whole that does not decode as the type asked for, or a value
   that fails to encode, does not fail the reader or writer: the value has
   been read, or nothing was written, and the next call goes on.
+- `finish` refuses with `InvalidInput` when a value is not closed, such as a
+  SEQUENCE of indefinite length without its `write_foot`; `flush` and
+  `into_inner` do not check.

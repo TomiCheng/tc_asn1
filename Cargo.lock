@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "tc_asn1"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "tc_zeroize",
@@ -36,14 +36,14 @@ dependencies = [
 
 [[package]]
 name = "tc_asn1_x500"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tc_asn1",
 ]
 
 [[package]]
 name = "tc_asn1_x509"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "tc_asn1",
