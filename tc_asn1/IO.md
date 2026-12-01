@@ -23,7 +23,7 @@ one value at a time and keep the nesting themselves. Their steps are the
 methods of the `Asn1Read` and `Asn1Write` traits, so bring those into scope:
 
 ```rust
-use tc_asn1::{Asn1Read, Asn1Write};
+use tc_asn1::io::{Asn1Read, Asn1Write};
 ```
 
 ## Reading
@@ -38,8 +38,8 @@ call, or other code, starts right after it.
 use std::fs::File;
 use std::io::BufReader;
 
-use tc_asn1::io::Asn1Reader;
-use tc_asn1::{Asn1Integer, Asn1Read, DecodingOptions};
+use tc_asn1::io::{Asn1Read, Asn1Reader};
+use tc_asn1::{Asn1Integer, DecodingOptions};
 
 let file = BufReader::new(File::open("serials.der")?);
 let mut reader = Asn1Reader::new(file, DecodingOptions::default());
@@ -154,8 +154,8 @@ loop {
 writes it whole. `flush` pushes out what is written to the writer underneath.
 
 ```rust
-use tc_asn1::io::Asn1Writer;
-use tc_asn1::{Asn1Integer, Asn1Write, EncodingOptions};
+use tc_asn1::io::{Asn1Write, Asn1Writer};
+use tc_asn1::{Asn1Integer, EncodingOptions};
 
 let mut writer = Asn1Writer::new(BufWriter::new(file), EncodingOptions::DER);
 writer.write_value(&Asn1Integer::from(5))?;

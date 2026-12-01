@@ -3,10 +3,10 @@
 use alloc::vec::Vec;
 use std::io::{self, Write};
 
-use super::Asn1Length;
+use super::{Asn1Length, Asn1Write};
 use crate::asn1_ref::parse_tag;
 use crate::traits::encode::write_len;
-use crate::{Asn1Write, Encode, EncodingOptions, EncodingType};
+use crate::{Encode, EncodingOptions, EncodingType};
 
 // A call the state of its level does not allow; nothing is written for it
 fn misuse(message: &'static str) -> io::Error {
@@ -103,8 +103,8 @@ impl<W: Write> Write for Counting<'_, W> {
 /// Available with the `std` feature.
 ///
 /// ```
-/// use tc_asn1::io::{Asn1Length, Asn1Writer};
-/// use tc_asn1::{Asn1Integer, Asn1Write, EncodingOptions};
+/// use tc_asn1::io::{Asn1Length, Asn1Write, Asn1Writer};
+/// use tc_asn1::{Asn1Integer, EncodingOptions};
 ///
 /// let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
 /// writer.write_header(&[0x30])?; // SEQUENCE
@@ -427,7 +427,8 @@ mod tests {
 
     use super::Asn1Writer;
     use crate::io::Asn1Length;
-    use crate::{Asn1Integer, Asn1OctetString, Asn1Write, Encode, EncodingOptions};
+    use crate::io::Asn1Write;
+    use crate::{Asn1Integer, Asn1OctetString, Encode, EncodingOptions};
 
     fn refused(result: io::Result<()>) {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidInput);

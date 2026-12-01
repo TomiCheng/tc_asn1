@@ -3,9 +3,9 @@
 use alloc::vec::Vec;
 use std::io::{self, Read};
 
-use super::{Asn1Length, Asn1Tag};
+use super::{Asn1Length, Asn1Read, Asn1Tag};
 use crate::asn1_ref::{parse_len, parse_tag};
-use crate::{Asn1Error, Asn1Object, Asn1Read, Decode, DecodingOptions};
+use crate::{Asn1Error, Asn1Object, Decode, DecodingOptions};
 
 // Room for the identifier and length octets of the outermost value
 const HEADER_ALLOWANCE: usize = 32;
@@ -139,8 +139,8 @@ impl Failure {
 /// Available with the `std` feature.
 ///
 /// ```
-/// use tc_asn1::io::{Asn1Length, Asn1Reader};
-/// use tc_asn1::{Asn1Integer, Asn1Read, DecodingOptions};
+/// use tc_asn1::io::{Asn1Length, Asn1Read, Asn1Reader};
+/// use tc_asn1::{Asn1Integer, DecodingOptions};
 ///
 /// // SEQUENCE { INTEGER 5, OCTET STRING "hello" }, then INTEGER 6
 /// let data: &[u8] = &[
@@ -701,7 +701,8 @@ mod tests {
 
     use super::Asn1Reader;
     use crate::io::Asn1Length;
-    use crate::{Asn1Boolean, Asn1Error, Asn1Integer, Asn1Object, Asn1Read, DecodingOptions};
+    use crate::io::Asn1Read;
+    use crate::{Asn1Boolean, Asn1Error, Asn1Integer, Asn1Object, DecodingOptions};
 
     fn open(data: &[u8]) -> Asn1Reader<&[u8]> {
         Asn1Reader::new(data, DecodingOptions::default())

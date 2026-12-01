@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::io::{Asn1Length, Asn1Tag};
+use super::{Asn1Length, Asn1Tag};
 use crate::{Decode, DecodingOptions};
 
 /// The steps of reading encoded values, a cursor that moves through the

@@ -13,8 +13,8 @@ All notable changes to `tc_asn1` are documented in this file.
   and `write_foot` writes the end-of-contents octets of a value of
   indefinite length; either way the cursor is back at the level around the
   value. A definite length closes its value once its contents are written.
-- Reading and writing go through the new traits `Asn1Read` and `Asn1Write`,
-  in scope with `use tc_asn1::{Asn1Read, Asn1Write}`. `read_body` reads the
+- Reading and writing go through the new traits `io::Asn1Read` and
+  `io::Asn1Write`, in scope with `use tc_asn1::io::{Asn1Read, Asn1Write}`. `read_body` reads the
   contents of a primitive value into the caller's buffer and gives the count
   read, 0 at their end; `write_body` writes the caller's octets whole as
   those contents. The reader keeps `read_value_der` and `read_object` as its
@@ -24,10 +24,10 @@ All notable changes to `tc_asn1` are documented in this file.
 
 ### Added
 
-- `Asn1Read`, behind the `std` feature: `options`, `read_header`,
+- `io::Asn1Read`: `options`, `read_header`,
   `read_len`, `read_body` and `read_value`, the steps of reading values one
   after another. `io::Asn1Reader` implements it, and other readers may too.
-- `Asn1Write`, behind the `std` feature: `options`, `write_header`,
+- `io::Asn1Write`: `options`, `write_header`,
   `write_len`, `write_body`, `write_foot`, `write_value` and `flush`.
   `io::Asn1Writer` implements it, and other writers may too.
 - `io::Asn1OctetWriter`: an OCTET STRING whose size is not known in advance,

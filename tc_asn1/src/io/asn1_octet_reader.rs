@@ -2,9 +2,10 @@
 
 use std::io::{self, Read};
 
+use super::Asn1Read;
 #[cfg(doc)]
 use super::Asn1Reader;
-use crate::{Asn1Error, Asn1Read};
+use crate::Asn1Error;
 
 /// Reads the contents of one OCTET STRING as a single stream through
 /// `std::io::Read`, whether it is primitive or in the segmented form BER
@@ -150,7 +151,8 @@ mod tests {
 
     use super::Asn1OctetReader;
     use crate::io::{Asn1Length, Asn1OctetWriter, Asn1Reader, Asn1Writer};
-    use crate::{Asn1Integer, Asn1Read, Asn1Write, DecodingOptions, EncodingOptions};
+    use crate::io::{Asn1Read, Asn1Write};
+    use crate::{Asn1Integer, DecodingOptions, EncodingOptions};
 
     // Reads to the end, `chunk` octets at a time
     fn read_all<T: Asn1Read>(octets: &mut Asn1OctetReader<'_, T>, chunk: usize) -> Vec<u8> {

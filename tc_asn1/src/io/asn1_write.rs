@@ -2,7 +2,7 @@
 
 use std::io;
 
-use crate::io::Asn1Length;
+use super::Asn1Length;
 use crate::{Encode, EncodingOptions};
 
 /// The steps of writing encoded values, a cursor that moves through the

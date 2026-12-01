@@ -229,7 +229,7 @@ with, or what stands in for one.
 | `Asn1Constructed<T>` | A constructed value under any tag holding elements of one type: the mechanism behind SEQUENCE OF, SET OF and `[n] IMPLICIT SEQUENCE OF` |
 | `Asn1Object` | A whole decoded tree, one variant per universal type, for reading and writing without a schema |
 | `NamedOid` | An OID constant with its dotted form and a name, checked when compiled; the building block of an OID table |
-| `Asn1Read`, `Asn1Write` | With `std`: the steps of reading and writing values one after another, header, length, body and a whole value, for a cursor that keeps its own nesting; other readers and writers may implement them |
+| `io::Asn1Read`, `io::Asn1Write` | With `std`: the steps of reading and writing values one after another, header, length, body and a whole value, for a cursor that keeps its own nesting; other readers and writers may implement them |
 | `io::Asn1Reader` | With `std`: a cursor reading values from a `std::io::Read` through `Asn1Read`, in steps or whole, with `read_value_der` and `read_object` beside them, within the decoding limits and nothing past them |
 | `io::Asn1Writer` | With `std`: a cursor writing values to a `std::io::Write` under one set of rules through `Asn1Write`, in steps or whole |
 | `io::Asn1OctetReader` | With `std`: the contents of one OCTET STRING, primitive or segmented, as a single `std::io::Read` |
@@ -295,8 +295,8 @@ to and from `chrono::DateTime<Utc>`. Going to chrono is exact, fractional
 seconds included; coming from it truncates to the second, turns a leap second
 into `:59`, and rejects a year outside the type's range.
 
-`std` (off by default) adds the `io` module and the `Asn1Read` and
-`Asn1Write` traits: `Asn1Reader` and `Asn1Writer`, which read encoded values
+`std` (off by default) adds the `io` module: the `Asn1Read` and `Asn1Write`
+traits, `Asn1Reader` and `Asn1Writer`, which read encoded values
 from a `std::io::Read` and write them to a `std::io::Write`, such as a file or
 a socket, and `Asn1OctetReader` and `Asn1OctetWriter`, which stream the
 contents of an OCTET STRING of any size. It adds no dependency, only the

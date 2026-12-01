@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use std::io::{self, Write};
 
 use super::Asn1Length;
+use super::Asn1Write;
 #[cfg(doc)]
 use super::Asn1Writer;
-use crate::Asn1Write;
 
 /// Writes one OCTET STRING whose size is not known in advance, in the
 /// segmented form BER allows, as Bouncy Castle's `BerOctetStringGenerator`
@@ -38,8 +38,8 @@ use crate::Asn1Write;
 /// ```
 /// use std::io::Write;
 ///
-/// use tc_asn1::io::{Asn1OctetWriter, Asn1Writer};
-/// use tc_asn1::{Asn1Write, EncodingOptions};
+/// use tc_asn1::EncodingOptions;
+/// use tc_asn1::io::{Asn1OctetWriter, Asn1Write, Asn1Writer};
 ///
 /// let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
 /// let mut buffer = [0u8; 4]; // on the stack
@@ -68,8 +68,8 @@ use crate::Asn1Write;
 /// ```
 /// use std::io;
 ///
-/// use tc_asn1::io::{Asn1Length, Asn1OctetWriter, Asn1Writer};
-/// use tc_asn1::{Asn1Oid, Asn1Write, EncodingOptions};
+/// use tc_asn1::io::{Asn1Length, Asn1OctetWriter, Asn1Write, Asn1Writer};
+/// use tc_asn1::{Asn1Oid, EncodingOptions};
 ///
 /// let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
 /// writer.write_header(&[0x30])?; // ContentInfo
@@ -217,10 +217,8 @@ mod tests {
     use std::io::{self, Write};
 
     use super::Asn1OctetWriter;
-    use crate::io::{Asn1Length, Asn1Writer};
-    use crate::{
-        Asn1Constructed, Asn1OctetString, Asn1Write, Decode, DecodingOptions, EncodingOptions,
-    };
+    use crate::io::{Asn1Length, Asn1Write, Asn1Writer};
+    use crate::{Asn1Constructed, Asn1OctetString, Decode, DecodingOptions, EncodingOptions};
 
     // The lengths of the segments and the contents they carry
     fn segments(encoding: &[u8]) -> (Vec<usize>, Vec<u8>) {
