@@ -151,7 +151,9 @@ loop {
 ### One value at a time
 
 `write_value` encodes a value under the rules the writer was created with and
-writes it whole. `flush` pushes out what is written to the writer underneath.
+writes it whole. `finish` comes last: it checks that every value is closed,
+flushes the writer underneath and gives it back. `flush` pushes out what is
+written so far, also while a value is open.
 
 ```rust
 use tc_asn1::io::{Asn1Write, Asn1Writer};
@@ -159,7 +161,7 @@ use tc_asn1::{Asn1Integer, EncodingOptions};
 
 let mut writer = Asn1Writer::new(BufWriter::new(file), EncodingOptions::DER);
 writer.write_value(&Asn1Integer::from(5))?;
-writer.flush()?;
+let file = writer.finish()?;
 ```
 
 ### In steps
@@ -238,5 +240,6 @@ Every level of a reader or a writer keeps a state machine.
 - A value read whole that does not decode as the type asked for, or a value
   that fails to encode, does not fail the reader or writer: the value has
   been read, or nothing was written, and the next call goes on.
-- Nothing checks that every value written is closed: a value left open takes
-  the values written after it.
+- `finish` refuses with `InvalidInput` when a value is not closed, such as a
+  SEQUENCE of indefinite length without its `write_foot`; `flush` and
+  `into_inner` do not check.

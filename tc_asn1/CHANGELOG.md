@@ -20,7 +20,7 @@ All notable changes to `tc_asn1` are documented in this file.
   those contents. The reader keeps `read_value_der` and `read_object` as its
   own methods.
 - `flush` on the writer flushes the writer underneath, also while a value is
-  open, and no longer checks that every value is closed.
+  open, and no longer checks that every value is closed; `finish` does.
 
 ### Added
 
@@ -53,6 +53,19 @@ All notable changes to `tc_asn1` are documented in this file.
   takes `24`. It reads through any `Asn1Read`, and once it gives 0 the
   cursor is at the level of the OCTET STRING again.
 
+- `io::Asn1Writer::finish`, its own method: checks that every value is
+  closed, flushes the writer underneath and gives it back, the last call of a
+  writing.
+- `io::Asn1BitStringWriter` and `io::Asn1BitStringReader`: a BIT STRING
+  streamed as `Asn1OctetWriter` and `Asn1OctetReader` stream an OCTET STRING.
+  The writer cuts the bits into segments the size of its buffer, each
+  counting no unused bits but the last, and `finish` takes the count of the
+  last octet; a full buffer is written only once more octets come, so the
+  last segment is never empty. The reader takes the count out of each
+  segment, refuses a count before the last segment, over 7 or without
+  octets, and gives the count of the last octet with `unused_bits` once the
+  value is read. CER puts a BIT STRING over 1000 octets in segments.
+
 ### Removed
 
 - `io::Asn1Body`, `io::Asn1BodyWriter` and `io::Asn1Item`, with
@@ -75,8 +88,6 @@ All notable changes to `tc_asn1` are documented in this file.
   than read as values in place. `write_body` writes the contents of a
   primitive value only, so contents encoded beforehand are written into a
   constructed value as values, not copied in as octets.
-- Nothing checks at the end that every value written is closed; a value left
-  open takes the values written after it.
 
 ## 0.1.4 - 2026-11-11
 

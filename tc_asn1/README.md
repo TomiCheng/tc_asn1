@@ -231,9 +231,10 @@ with, or what stands in for one.
 | `NamedOid` | An OID constant with its dotted form and a name, checked when compiled; the building block of an OID table |
 | `io::Asn1Read`, `io::Asn1Write` | With `std`: the steps of reading and writing values one after another, header, length, body and a whole value, for a cursor that keeps its own nesting; other readers and writers may implement them |
 | `io::Asn1Reader` | With `std`: a cursor reading values from a `std::io::Read` through `Asn1Read`, in steps or whole, with `read_value_der` and `read_object` beside them, within the decoding limits and nothing past them |
-| `io::Asn1Writer` | With `std`: a cursor writing values to a `std::io::Write` under one set of rules through `Asn1Write`, in steps or whole |
+| `io::Asn1Writer` | With `std`: a cursor writing values to a `std::io::Write` under one set of rules through `Asn1Write`, in steps or whole, then `finish`, which checks that every value is closed |
 | `io::Asn1OctetReader` | With `std`: the contents of one OCTET STRING, primitive or segmented, as a single `std::io::Read` |
 | `io::Asn1OctetWriter` | With `std`: an OCTET STRING of unknown size written through `std::io::Write`, in segments the size of a buffer, owned or lent |
+| `io::Asn1BitStringReader`, `io::Asn1BitStringWriter` | With `std`: the same for a BIT STRING, with the count of unused bits of the last octet |
 | `DecodingContext`, `DecodingOptions` | The state a decoding carries (depth, DER or not) and the limits it is held to (depth, contents length, element count) |
 | `EncodingOptions` | The rule set to write: `BER`, `CER`, `DER`, or `new` for indefinite BER |
 

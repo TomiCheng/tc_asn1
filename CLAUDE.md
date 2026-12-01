@@ -20,8 +20,8 @@ The crate list and workspace-wide checks live in the root
 [README.md](README.md); read it rather than restating it here. Every crate is
 `no_std` + `alloc`. `tc_asn1` has three optional features, off by default:
 `zeroize` and `chrono` each add one dependency (`tc_zeroize`, `chrono`), and
-`std` adds none but links the standard library for `Asn1Writer` and
-`Asn1Reader`, so it is left
+`std` adds none but links the standard library for the `io` module, so it
+is left
 out on `aarch64-unknown-none`; without them the crate has no dependencies;
 `tc_asn1_x500` has no features and depends on `tc_asn1` alone; `tc_asn1_x509`
 depends on `tc_asn1` and `tc_asn1_x500`, and its optional `chrono` feature adds

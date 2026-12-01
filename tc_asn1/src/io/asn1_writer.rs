@@ -89,6 +89,8 @@ impl<W: Write> Write for Counting<'_, W> {
 /// definite length closes its value once its contents are written; an
 /// indefinite one is closed with [`write_foot`](Asn1Write::write_foot).
 /// Writing in steps lets a value larger than memory be written part by part.
+/// [`finish`](Self::finish) comes last: it checks that every value is closed
+/// and gives back the writer underneath.
 ///
 /// Each level keeps a state machine: a call out of order, a length or
 /// contents past the value around them, identifier octets that are not
@@ -115,10 +117,9 @@ impl<W: Write> Write for Counting<'_, W> {
 /// writer.write_body(b"he")?;
 /// writer.write_body(b"llo")?;
 /// writer.write_foot()?; // closes the SEQUENCE
-/// writer.flush()?;
 ///
 /// assert_eq!(
-///     writer.into_inner(),
+///     writer.finish()?,
 ///     [
 ///         0x30, 0x80, 0x02, 0x01, 0x05, 0x04, 0x05, b'h', b'e', b'l', b'l', b'o', 0x00,
 ///         0x00,
@@ -162,9 +163,29 @@ impl<W: Write> Asn1Writer<W> {
         &mut self.inner
     }
 
-    /// Gives back the writer underneath, without flushing it. Constant time.
+    /// Gives back the writer underneath, without flushing it or checking
+    /// that every value is closed; [`finish`](Self::finish) does both.
+    /// Constant time.
     pub fn into_inner(self) -> W {
         self.inner
+    }
+
+    /// Ends the writing: checks that every value is closed, flushes the
+    /// writer underneath, and gives it back. A value not closed, a constructed
+    /// one of indefinite length without its [`write_foot`](Asn1Write::write_foot)
+    /// or a definite length whose contents are short, is
+    /// `io::ErrorKind::InvalidInput`; a writer that failed gives that error
+    /// again. [`flush`](Asn1Write::flush), by contrast, may be called while a
+    /// value is open. Variable time, for public values only.
+    pub fn finish(mut self) -> io::Result<W> {
+        self.guarded(|writer| {
+            writer.settle(0);
+            if writer.levels.len() != 1 || writer.levels[0].step != Step::Header {
+                return Err(misuse("finish with a value not closed"));
+            }
+            writer.inner.flush()
+        })?;
+        Ok(self.inner)
     }
 
     // The innermost level, where the cursor is, once the values whose
@@ -525,5 +546,30 @@ mod tests {
         writer.write_len(Asn1Length::Indefinite).unwrap();
         writer.flush().unwrap();
         assert_eq!(writer.get_ref(), &[0x30, 0x80]);
+    }
+
+    #[test]
+    fn finish_gives_back_the_output_only_when_every_value_is_closed() {
+        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
+        writer.write_header(&[0x30]).unwrap();
+        writer.write_len(Asn1Length::Indefinite).unwrap();
+        writer.write_value(&Asn1Integer::from(1)).unwrap();
+        refused(writer.finish().map(drop));
+
+        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::DER);
+        writer.write_header(&[0x04]).unwrap();
+        writer.write_len(Asn1Length::Definite(2)).unwrap();
+        writer.write_body(b"x").unwrap();
+        refused(writer.finish().map(drop));
+
+        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
+        writer.write_header(&[0x30]).unwrap();
+        writer.write_len(Asn1Length::Indefinite).unwrap();
+        writer.write_value(&Asn1Integer::from(1)).unwrap();
+        writer.write_foot().unwrap();
+        assert_eq!(
+            writer.finish().unwrap(),
+            [0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00]
+        );
     }
 }
