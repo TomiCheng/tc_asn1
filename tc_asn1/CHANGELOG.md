@@ -2,6 +2,93 @@
 
 All notable changes to `tc_asn1` are documented in this file.
 
+## 0.2.0 - Unreleased
+
+### Changed
+
+- `io::Asn1Reader` and `io::Asn1Writer` are cursors that keep their own
+  nesting: there is no separate object for the contents of a value. After
+  the length of a constructed value, the next header read or written is the
+  first value inside it. At the end of a level, `read_header` gives `None`,
+  and `write_foot` writes the end-of-contents octets of a value of
+  indefinite length; either way the cursor is back at the level around the
+  value. A definite length closes its value once its contents are written.
+- Reading and writing go through the new traits `io::Asn1Read` and
+  `io::Asn1Write`, in scope with `use tc_asn1::io::{Asn1Read, Asn1Write}`. `read_body` reads the
+  contents of a primitive value into the caller's buffer and gives the count
+  read, 0 at their end; `write_body` writes the caller's octets whole as
+  those contents. The reader keeps `read_value_der` and `read_object` as its
+  own methods.
+- `flush` on the writer flushes the writer underneath, also while a value is
+  open, and no longer checks that every value is closed; `finish` does.
+
+### Added
+
+- `io::Asn1Read`: `options`, `read_header`,
+  `read_len`, `read_body` and `read_value`, the steps of reading values one
+  after another. `io::Asn1Reader` implements it, and other readers may too.
+- `io::Asn1Write`: `options`, `write_header`,
+  `write_len`, `write_body`, `write_foot`, `write_value` and `flush`.
+  `io::Asn1Writer` implements it, and other writers may too.
+- `io::Asn1OctetWriter`: an OCTET STRING whose size is not known in advance,
+  written in the segmented form BER allows, as Bouncy Castle's
+  `BerOctetStringGenerator` does. `new` writes the constructed identifier
+  octets it is given, `24`, or `A0` for the `[0] IMPLICIT OCTET STRING` of
+  CMS encrypted content, and an indefinite length; the contents taken
+  through `std::io::Write` are cut into segments the size of its buffer,
+  each a primitive OCTET STRING, and `finish` writes the last segment and
+  the end-of-contents octets. The buffer is a type parameter, anything that
+  gives `&mut [u8]`: one the caller lends, which may live on the stack, or a
+  `Vec<u8>`, the default, which `with_writer` and `with_tag` allocate with
+  1000 octets. It writes through any `Asn1Write` at the level its cursor is
+  at. DER and CER, which cannot segment contents of unknown length, a `tag`
+  that is not constructed and an empty buffer are refused with nothing
+  written. With the `zeroize` feature its buffer, owned or lent, is wiped on
+  drop.
+- `io::Asn1OctetReader`: the contents of one OCTET STRING as a single stream
+  through `std::io::Read`, whether primitive or segmented, segments inside
+  segments included, with the identifier, length and end-of-contents octets
+  of the segments taken out. `new` takes the constructed identifier octets
+  to expect, `24` for `04` or `24`, `A0` for `80` or `A0`; `with_reader`
+  takes `24`. It reads through any `Asn1Read`, and once it gives 0 the
+  cursor is at the level of the OCTET STRING again.
+
+- `io::Asn1Writer::finish`, its own method: checks that every value is
+  closed, flushes the writer underneath and gives it back, the last call of a
+  writing.
+- `io::Asn1BitStringWriter` and `io::Asn1BitStringReader`: a BIT STRING
+  streamed as `Asn1OctetWriter` and `Asn1OctetReader` stream an OCTET STRING.
+  The writer cuts the bits into segments the size of its buffer, each
+  counting no unused bits but the last, and `finish` takes the count of the
+  last octet; a full buffer is written only once more octets come, so the
+  last segment is never empty. The reader takes the count out of each
+  segment, refuses a count before the last segment, over 7 or without
+  octets, and gives the count of the last octet with `unused_bits` once the
+  value is read. CER puts a BIT STRING over 1000 octets in segments.
+
+### Removed
+
+- `io::Asn1Body`, `io::Asn1BodyWriter` and `io::Asn1Item`, with
+  `Asn1Reader::read`.
+- The helpers that opened a value and gave its body: `read_sequence`,
+  `read_set`, `read_constructed`, `read_octet` and `read_bit_string` on the
+  reader, `write_sequence`, `write_set`, `write_constructed`, `write_octet`
+  and `write_bit_string` on the writer. A value is opened with
+  `read_header` and `read_len`, or `write_header` and `write_len`.
+- The methods of the reader and the writer that the traits now carry; they
+  are called through the traits.
+
+### Compatibility
+
+- Breaking for the `io` module, which is why the version is 0.2.0. Without
+  the `std` feature, and for the `&[u8]` API, nothing changes.
+- The contents of a primitive value are octets to the cursor: an encoding an
+  OCTET STRING or a BIT STRING carries, such as an X.509 extension value or
+  a public key, is read with `read_body` or `read_value` and decoded, rather
+  than read as values in place. `write_body` writes the contents of a
+  primitive value only, so contents encoded beforehand are written into a
+  constructed value as values, not copied in as octets.
+
 ## 0.1.4 - 2026-11-11
 
 ### Added

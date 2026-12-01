@@ -18,20 +18,30 @@
 //!   known without the data being at hand.
 //!
 //! [`Asn1Reader`] and [`Asn1Writer`] serve them, a value whole or in steps
-//! under a state machine per level, with an [`Asn1Body`] or an
-//! [`Asn1BodyWriter`] for the contents of each value. The `&[u8]` API is
-//! unchanged beside them.
+//! under a state machine per level, each a cursor that keeps the nesting
+//! itself, through the [`Asn1Read`] and [`Asn1Write`] traits. The `&[u8]`
+//! API is unchanged beside them.
 //!
 //! Available with the `std` feature.
 
-mod asn1_item;
+mod asn1_bit_string_reader;
+mod asn1_bit_string_writer;
 mod asn1_length;
+mod asn1_octet_reader;
+mod asn1_octet_writer;
+mod asn1_read;
 mod asn1_reader;
 mod asn1_tag;
+mod asn1_write;
 mod asn1_writer;
 
-pub use asn1_item::Asn1Item;
+pub use asn1_bit_string_reader::Asn1BitStringReader;
+pub use asn1_bit_string_writer::Asn1BitStringWriter;
 pub use asn1_length::Asn1Length;
-pub use asn1_reader::{Asn1Body, Asn1Reader};
+pub use asn1_octet_reader::Asn1OctetReader;
+pub use asn1_octet_writer::Asn1OctetWriter;
+pub use asn1_read::Asn1Read;
+pub use asn1_reader::Asn1Reader;
 pub use asn1_tag::Asn1Tag;
-pub use asn1_writer::{Asn1BodyWriter, Asn1Writer};
+pub use asn1_write::Asn1Write;
+pub use asn1_writer::Asn1Writer;
