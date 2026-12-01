@@ -2,6 +2,19 @@
 
 All notable changes to `tc_asn1_x500` are documented in this file.
 
+## 0.2.0 - 2026-12-01
+
+### Changed
+
+- Requires `tc_asn1` 0.2. The types of `tc_asn1` appear in this crate's API,
+  so a new major version of it is a new major version here; nothing else
+  changes.
+
+### Compatibility
+
+- Breaking only through `tc_asn1`: code that names `tc_asn1` 0.1 types next
+  to this crate moves to `tc_asn1` 0.2, whose changes are in its `io` module.
+
 ## 0.1.0 - 2026-09-23
 
 Initial release.
