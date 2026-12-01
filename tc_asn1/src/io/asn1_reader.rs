@@ -681,7 +681,9 @@ impl<R: Read> Asn1Read for Asn1Reader<R> {
             || self.levels[level - 1].step != Step::Opened
             || self.levels[level - 1].constructed
         {
-            return Err(misuse("read_body outside the contents of a primitive value"));
+            return Err(misuse(
+                "read_body outside the contents of a primitive value",
+            ));
         }
         self.raw_at(level, buf)
     }
@@ -699,9 +701,7 @@ mod tests {
 
     use super::Asn1Reader;
     use crate::io::Asn1Length;
-    use crate::{
-        Asn1Boolean, Asn1Error, Asn1Integer, Asn1Object, Asn1Read, DecodingOptions,
-    };
+    use crate::{Asn1Boolean, Asn1Error, Asn1Integer, Asn1Object, Asn1Read, DecodingOptions};
 
     fn open(data: &[u8]) -> Asn1Reader<&[u8]> {
         Asn1Reader::new(data, DecodingOptions::default())
@@ -770,7 +770,9 @@ mod tests {
 
     #[test]
     fn the_contents_of_a_primitive_value_are_read_in_parts_or_skipped() {
-        let mut reader = open(&[0x04, 0x03, b'a', b'b', b'c', 0x04, 0x02, b'x', b'y', 0x05, 0x00]);
+        let mut reader = open(&[
+            0x04, 0x03, b'a', b'b', b'c', 0x04, 0x02, b'x', b'y', 0x05, 0x00,
+        ]);
         assert_eq!(tag(&mut reader), Some(vec![0x04]));
         assert_eq!(reader.read_len().unwrap(), Asn1Length::Definite(3));
         let mut buffer = [0u8; 2];

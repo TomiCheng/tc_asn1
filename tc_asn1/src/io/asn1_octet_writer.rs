@@ -5,9 +5,9 @@ use alloc::vec::Vec;
 use std::io::{self, Write};
 
 use super::Asn1Length;
-use crate::Asn1Write;
 #[cfg(doc)]
 use super::Asn1Writer;
+use crate::Asn1Write;
 
 /// Writes one OCTET STRING whose size is not known in advance, in the
 /// segmented form BER allows, as Bouncy Castle's `BerOctetStringGenerator`
@@ -289,7 +289,9 @@ mod tests {
         writer.flush().unwrap();
         assert_eq!(
             writer.into_inner(),
-            [0xA0, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0x00, 0x00]
+            [
+                0xA0, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0x00, 0x00
+            ]
         );
     }
 

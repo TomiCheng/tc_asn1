@@ -32,8 +32,8 @@ mod asn1_tag;
 mod asn1_writer;
 
 pub use asn1_length::Asn1Length;
-pub use asn1_octet_writer::Asn1OctetWriter;
 pub use asn1_octet_reader::Asn1OctetReader;
+pub use asn1_octet_writer::Asn1OctetWriter;
 pub use asn1_reader::Asn1Reader;
 pub use asn1_tag::Asn1Tag;
 pub use asn1_writer::Asn1Writer;

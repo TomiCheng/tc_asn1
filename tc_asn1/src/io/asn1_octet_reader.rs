@@ -2,9 +2,9 @@
 
 use std::io::{self, Read};
 
-use crate::{Asn1Error, Asn1Read};
 #[cfg(doc)]
 use super::Asn1Reader;
+use crate::{Asn1Error, Asn1Read};
 
 /// Reads the contents of one OCTET STRING as a single stream through
 /// `std::io::Read`, whether it is primitive or in the segmented form BER
@@ -71,8 +71,7 @@ impl<'a, T: Asn1Read> Asn1OctetReader<'a, T> {
     /// [`Asn1Read::read_header`] and [`Asn1Read::read_len`]. Variable time,
     /// for public values only.
     pub fn new(reader: &'a mut T, tag: &[u8]) -> io::Result<Self> {
-        let Some((&first, rest)) = tag.split_first().filter(|(first, _)| *first & 0x20 != 0)
-        else {
+        let Some((&first, rest)) = tag.split_first().filter(|(first, _)| *first & 0x20 != 0) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "identifier octets not constructed for an OCTET STRING",

@@ -394,7 +394,9 @@ impl<W: Write> Asn1Write for Asn1Writer<W> {
     fn write_body(&mut self, buf: &[u8]) -> io::Result<()> {
         let level = self.cursor();
         if level == 0 || self.levels[level - 1].constructed {
-            return Err(misuse("write_body outside the contents of a primitive value"));
+            return Err(misuse(
+                "write_body outside the contents of a primitive value",
+            ));
         }
         self.raw_at(level, buf)?;
         Ok(())
@@ -482,8 +484,7 @@ mod tests {
         assert_eq!(
             writer.into_inner(),
             [
-                0x30, 0x80, 0xA0, 0x80, 0x02, 0x01, 0x07, 0x00, 0x00, 0x02, 0x01, 0x08, 0x00,
-                0x00,
+                0x30, 0x80, 0xA0, 0x80, 0x02, 0x01, 0x07, 0x00, 0x00, 0x02, 0x01, 0x08, 0x00, 0x00,
             ]
         );
     }
