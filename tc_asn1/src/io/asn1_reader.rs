@@ -172,6 +172,9 @@ pub struct Asn1Reader<R> {
     position: u64,
     // Level 0 is the input; each body read pushes the next
     levels: Vec<Level>,
+    // The identifier octets of the value whose header was read last, which
+    // only the innermost level can be waiting on
+    header: Vec<u8>,
     failed: Option<Failure>,
 }
 
@@ -184,6 +187,7 @@ impl<R: Read> Asn1Reader<R> {
             options,
             position: 0,
             levels: alloc::vec![Level::new(End::Input, None)],
+            header: Vec::new(),
             failed: None,
         }
     }
@@ -291,6 +295,8 @@ impl<R: Read> Asn1Reader<R> {
             let current = &mut reader.levels[level];
             current.step = Step::Len;
             current.constructed = tag.is_constructed();
+            reader.header.clear();
+            reader.header.extend_from_slice(tag.as_bytes());
             Ok(Some(tag))
         })
     }
@@ -437,6 +443,8 @@ impl<R: Read> Asn1Reader<R> {
                     Some(tag) => {
                         current.step = Step::Len;
                         current.constructed = tag.is_constructed();
+                        self.header.clear();
+                        self.header.extend_from_slice(tag.as_bytes());
                     }
                     None => current.step = Step::Done,
                 }
@@ -696,6 +704,8 @@ impl<R: Read> Asn1Read for Asn1Reader<R> {
     /// identifier octets of `tag`, and decodes those very octets, so a type
     /// that keeps what it was read with keeps the input. The value is held to
     /// the decoding limits as [`read_value`](Asn1Read::read_value) holds it.
+    /// A `tag` other than the identifier octets just read is
+    /// `io::ErrorKind::InvalidInput` and reads nothing.
     fn read_value_with_header<T: Decode>(&mut self, tag: &Asn1Tag) -> io::Result<T> {
         let level = self.levels.len() - 1;
         let buffer = self.guarded(|reader| {
@@ -704,7 +714,7 @@ impl<R: Read> Asn1Read for Asn1Reader<R> {
                 &[Step::Len],
                 "read_value_with_header right after read_header",
             )?;
-            if tag.is_constructed() != current.constructed {
+            if tag.as_bytes() != reader.header.as_slice() {
                 return Err(misuse(
                     "read_value_with_header with another tag than the header read",
                 ));
@@ -933,17 +943,35 @@ mod tests {
     }
 
     #[test]
-    fn a_header_of_another_kind_or_a_value_of_another_type_is_refused() {
-        let mut reader = open(&[0x02, 0x01, 0x05, 0x02, 0x01, 0x06]);
+    fn a_tag_other_than_the_header_read_or_a_value_of_another_type_is_refused() {
+        // BOOLEAN TRUE, INTEGER 5, INTEGER 6
+        let mut reader = open(&[0x01, 0x01, 0xFF, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06]);
+        let boolean = reader.read_header().unwrap().unwrap();
+        assert!(
+            reader
+                .read_value_with_header::<Asn1Boolean>(&boolean)
+                .unwrap()
+                .is_true()
+        );
+
         let tag = reader.read_header().unwrap().unwrap();
         let constructed = open(&[0x30, 0x00]).read_header().unwrap().unwrap();
+        for other in [&boolean, &constructed] {
+            assert_eq!(
+                reader
+                    .read_value_with_header::<Asn1Boolean>(other)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        // A refused tag reads nothing, so the header read is still waiting
         assert_eq!(
-            reader
-                .read_value_with_header::<Asn1Integer>(&constructed)
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidInput
+            reader.read_value_with_header::<Asn1Integer>(&tag).unwrap(),
+            Asn1Integer::from(5)
         );
+
+        let tag = reader.read_header().unwrap().unwrap();
         assert_eq!(
             reader
                 .read_value_with_header::<Asn1Boolean>(&tag)
@@ -952,9 +980,6 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         // The value was read whole, so the reader goes on
-        assert_eq!(
-            reader.read_value::<Asn1Integer>().unwrap(),
-            Some(Asn1Integer::from(6))
-        );
+        assert_eq!(reader.read_header().unwrap(), None);
     }
 }
