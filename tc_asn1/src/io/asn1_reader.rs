@@ -172,6 +172,9 @@ pub struct Asn1Reader<R> {
     position: u64,
     // Level 0 is the input; each body read pushes the next
     levels: Vec<Level>,
+    // The identifier octets of the value whose header was read last, which
+    // only the innermost level can be waiting on
+    header: Vec<u8>,
     failed: Option<Failure>,
 }
 
@@ -184,6 +187,7 @@ impl<R: Read> Asn1Reader<R> {
             options,
             position: 0,
             levels: alloc::vec![Level::new(End::Input, None)],
+            header: Vec::new(),
             failed: None,
         }
     }
@@ -291,6 +295,8 @@ impl<R: Read> Asn1Reader<R> {
             let current = &mut reader.levels[level];
             current.step = Step::Len;
             current.constructed = tag.is_constructed();
+            reader.header.clear();
+            reader.header.extend_from_slice(tag.as_bytes());
             Ok(Some(tag))
         })
     }
@@ -437,6 +443,8 @@ impl<R: Read> Asn1Reader<R> {
                     Some(tag) => {
                         current.step = Step::Len;
                         current.constructed = tag.is_constructed();
+                        self.header.clear();
+                        self.header.extend_from_slice(tag.as_bytes());
                     }
                     None => current.step = Step::Done,
                 }
@@ -691,6 +699,40 @@ impl<R: Read> Asn1Read for Asn1Reader<R> {
     fn read_value<T: Decode>(&mut self) -> io::Result<Option<T>> {
         self.value(false)
     }
+
+    /// Reads the length and contents octets as they come, after the
+    /// identifier octets of `tag`, and decodes those very octets, so a type
+    /// that keeps what it was read with keeps the input. The value is held to
+    /// the decoding limits as [`read_value`](Asn1Read::read_value) holds it.
+    /// A `tag` other than the identifier octets just read is
+    /// `io::ErrorKind::InvalidInput` and reads nothing.
+    fn read_value_with_header<T: Decode>(&mut self, tag: &Asn1Tag) -> io::Result<T> {
+        let level = self.levels.len() - 1;
+        let buffer = self.guarded(|reader| {
+            let current = reader.expect(
+                level,
+                &[Step::Len],
+                "read_value_with_header right after read_header",
+            )?;
+            if tag.as_bytes() != reader.header.as_slice() {
+                return Err(misuse(
+                    "read_value_with_header with another tag than the header read",
+                ));
+            }
+            let mut buffer = tag.as_bytes().to_vec();
+            let length = reader.read_length(&mut buffer)?;
+            reader.value_end(current.constructed, length)?;
+            let depth = u32::try_from(level).unwrap_or(u32::MAX);
+            reader.read_contents(current.constructed, length, &mut buffer, depth)?;
+            reader.levels[level].step = Step::Header;
+            Ok(buffer)
+        })?;
+        let (used, value) = T::decode(&buffer, &self.options).map_err(invalid)?;
+        if used != buffer.len() {
+            return Err(invalid(Asn1Error::TrailingData));
+        }
+        Ok(value)
+    }
 }
 
 #[cfg(test)]
@@ -841,5 +883,103 @@ mod tests {
             reader.read_object().unwrap(),
             Some(Asn1Object::SequenceOf(_))
         ));
+    }
+
+    // An Asn1Read that keeps the provided read_value_with_header
+    struct Plain<'a>(&'a mut Asn1Reader<&'static [u8]>);
+
+    impl Asn1Read for Plain<'_> {
+        fn options(&self) -> &DecodingOptions {
+            self.0.options()
+        }
+
+        fn read_header(&mut self) -> io::Result<Option<crate::io::Asn1Tag>> {
+            self.0.read_header()
+        }
+
+        fn read_len(&mut self) -> io::Result<Asn1Length> {
+            self.0.read_len()
+        }
+
+        fn read_body(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read_body(buf)
+        }
+
+        fn read_value<T: crate::Decode>(&mut self) -> io::Result<Option<T>> {
+            self.0.read_value()
+        }
+    }
+
+    #[test]
+    fn a_value_told_apart_by_its_header_is_decoded_from_the_octets_read() {
+        // OCTET STRING with a long-form length, then INTEGER 5
+        let mut reader = open(&[0x04, 0x81, 0x02, b'A', b'B', 0x02, 0x01, 0x05]);
+        let tag = reader.read_header().unwrap().unwrap();
+        let any: crate::Asn1Any = reader.read_value_with_header(&tag).unwrap();
+        assert_eq!(any.raw(), [0x04, 0x81, 0x02, b'A', b'B']);
+        assert_eq!(
+            reader.read_value::<Asn1Integer>().unwrap(),
+            Some(Asn1Integer::from(5))
+        );
+    }
+
+    #[test]
+    fn the_provided_method_decodes_the_same_value_under_a_shortest_definite_length() {
+        static INPUT: [u8; 11] = [
+            0x30, 0x80, 0x02, 0x01, 0x07, 0x00, 0x00, // SEQUENCE of indefinite length
+            0x04, 0x81, 0x01, b'A', // OCTET STRING with a long-form length
+        ];
+        let mut reader = Asn1Reader::new(&INPUT[..], DecodingOptions::default());
+        let mut plain = Plain(&mut reader);
+
+        let tag = plain.read_header().unwrap().unwrap();
+        let sequence: crate::Asn1Any = plain.read_value_with_header(&tag).unwrap();
+        assert_eq!(sequence.raw(), [0x30, 0x03, 0x02, 0x01, 0x07]);
+
+        let tag = plain.read_header().unwrap().unwrap();
+        let octets: crate::Asn1OctetString = plain.read_value_with_header(&tag).unwrap();
+        assert_eq!(octets.as_bytes(), b"A");
+        assert_eq!(plain.read_header().unwrap(), None);
+    }
+
+    #[test]
+    fn a_tag_other_than_the_header_read_or_a_value_of_another_type_is_refused() {
+        // BOOLEAN TRUE, INTEGER 5, INTEGER 6
+        let mut reader = open(&[0x01, 0x01, 0xFF, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06]);
+        let boolean = reader.read_header().unwrap().unwrap();
+        assert!(
+            reader
+                .read_value_with_header::<Asn1Boolean>(&boolean)
+                .unwrap()
+                .is_true()
+        );
+
+        let tag = reader.read_header().unwrap().unwrap();
+        let constructed = open(&[0x30, 0x00]).read_header().unwrap().unwrap();
+        for other in [&boolean, &constructed] {
+            assert_eq!(
+                reader
+                    .read_value_with_header::<Asn1Boolean>(other)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        // A refused tag reads nothing, so the header read is still waiting
+        assert_eq!(
+            reader.read_value_with_header::<Asn1Integer>(&tag).unwrap(),
+            Asn1Integer::from(5)
+        );
+
+        let tag = reader.read_header().unwrap().unwrap();
+        assert_eq!(
+            reader
+                .read_value_with_header::<Asn1Boolean>(&tag)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        // The value was read whole, so the reader goes on
+        assert_eq!(reader.read_header().unwrap(), None);
     }
 }

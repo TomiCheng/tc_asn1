@@ -2,9 +2,9 @@
 
 use std::io::{self, Read};
 
-use super::Asn1Read;
 #[cfg(doc)]
 use super::Asn1Reader;
+use super::{Asn1Read, Asn1Tag};
 use crate::Asn1Error;
 
 /// Reads the contents of one OCTET STRING as a single stream through
@@ -72,15 +72,22 @@ impl<'a, T: Asn1Read> Asn1OctetReader<'a, T> {
     /// [`Asn1Read::read_header`] and [`Asn1Read::read_len`]. Variable time,
     /// for public values only.
     pub fn new(reader: &'a mut T, tag: &[u8]) -> io::Result<Self> {
-        let Some((&first, rest)) = tag.split_first().filter(|(first, _)| *first & 0x20 != 0) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "identifier octets not constructed for an OCTET STRING",
-            ));
-        };
+        constructed(tag)?;
         let read = reader
             .read_header()?
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        Self::with_header(reader, &read, tag)
+    }
+
+    /// [`new`](Self::new) after [`read_header`](Asn1Read::read_header) has
+    /// read the identifier octets `read`, so that a field is told apart by its
+    /// tag first: reads the length octets and goes on as `new` does. A `tag`
+    /// that is not constructed is `io::ErrorKind::InvalidInput`; a `read` that
+    /// is neither `tag` nor its primitive form is
+    /// [`Asn1Error::UnexpectedTag`], as `io::ErrorKind::InvalidData`.
+    /// Variable time, for public values only.
+    pub fn with_header(reader: &'a mut T, read: &Asn1Tag, tag: &[u8]) -> io::Result<Self> {
+        let (first, rest) = constructed(tag)?;
         let read = read.as_bytes();
         let constructed = if read == tag {
             true
@@ -96,6 +103,31 @@ impl<'a, T: Asn1Read> Asn1OctetReader<'a, T> {
             depth: usize::from(constructed),
         })
     }
+
+    /// Reads what is left of the contents, discarding it, and gives the
+    /// reader back with its cursor at the level of the OCTET STRING again, so
+    /// a value need not be read to its end. Errors of the input, such as an
+    /// end cut short, are those of [`read`](Read::read). Dropped without
+    /// `finish` before its end, it leaves the cursor inside the OCTET STRING.
+    /// Variable time, for public values only.
+    pub fn finish(mut self) -> io::Result<&'a mut T> {
+        let mut buffer = [0u8; 1024];
+        while self.read(&mut buffer)? > 0 {}
+        Ok(self.reader)
+    }
+}
+
+// The first identifier octet of `tag` and the rest, refusing a primitive one
+fn constructed(tag: &[u8]) -> io::Result<(u8, &[u8])> {
+    tag.split_first()
+        .filter(|(first, _)| *first & 0x20 != 0)
+        .map(|(first, rest)| (*first, rest))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "identifier octets not constructed for an OCTET STRING",
+            )
+        })
 }
 
 /// Gives the octets of the contents, the octets of each segment in turn,
@@ -263,5 +295,49 @@ mod tests {
         let mut contents = Vec::new();
         let error = io::copy(&mut octets, &mut contents).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn with_header_goes_on_from_a_tag_read_to_tell_an_optional_field_apart() {
+        // [0] IMPLICIT OCTET STRING, segmented, then INTEGER 5
+        let encoding = [
+            0xA0, 0x80, 0x04, 0x01, b'a', 0x04, 0x01, b'b', 0x00, 0x00, 0x02, 0x01, 0x05,
+        ];
+        let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
+        let tag = reader.read_header().unwrap().unwrap();
+        assert_eq!(tag.as_bytes(), [0xA0]);
+        let mut octets = Asn1OctetReader::with_header(&mut reader, &tag, &[0xA0]).unwrap();
+        assert_eq!(read_all(&mut octets, 8), b"ab");
+        assert_eq!(
+            reader.read_value::<Asn1Integer>().unwrap(),
+            Some(Asn1Integer::from(5))
+        );
+    }
+
+    #[test]
+    fn finish_skips_what_is_left_and_gives_the_reader_back_at_its_level() {
+        let encoding = [
+            0x24, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0x00, 0x00, 0x02, 0x01, 0x05,
+        ];
+        let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
+        let mut octets = Asn1OctetReader::with_reader(&mut reader).unwrap();
+        let mut first = [0u8; 1];
+        assert_eq!(octets.read(&mut first).unwrap(), 1);
+        let reader = octets.finish().unwrap();
+        assert_eq!(
+            reader.read_value::<Asn1Integer>().unwrap(),
+            Some(Asn1Integer::from(5))
+        );
+    }
+
+    #[test]
+    fn finish_reports_contents_cut_short() {
+        let encoding = [0x24, 0x80, 0x04, 0x05, b'a', b'b'];
+        let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
+        let octets = Asn1OctetReader::with_reader(&mut reader).unwrap();
+        assert_eq!(
+            octets.finish().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 }
