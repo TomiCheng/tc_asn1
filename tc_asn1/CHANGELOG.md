@@ -2,6 +2,21 @@
 
 All notable changes to `tc_asn1` are documented in this file.
 
+## 0.2.1 - Unreleased
+
+### Added
+
+- `io::Asn1Read::read_value_with_header`: decodes the value whose header was
+  just read, so that a field, an OPTIONAL one among them, is told apart by its
+  tag before it is decoded. The provided method puts the value back together
+  under a shortest definite length; `io::Asn1Reader` overrides it to decode
+  the octets as read.
+- `io::Asn1OctetReader::with_header` and `io::Asn1BitStringReader::with_header`:
+  go on from a header already read.
+- `io::Asn1OctetReader::finish` and `io::Asn1BitStringReader::finish`: read
+  what is left of the contents and give the reader back at the level of the
+  value, the bit string one with its count of unused bits.
+
 ## 0.2.0 - 2026-12-01
 
 ### Changed

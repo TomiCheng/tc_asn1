@@ -4,7 +4,7 @@ use std::io::{self, Read};
 
 #[cfg(doc)]
 use super::Asn1Reader;
-use super::{Asn1Length, Asn1Read};
+use super::{Asn1Length, Asn1Read, Asn1Tag};
 use crate::Asn1Error;
 
 /// Reads the octets of the bits of one BIT STRING as a single stream through
@@ -81,15 +81,22 @@ impl<'a, T: Asn1Read> Asn1BitStringReader<'a, T> {
     /// errors are those of [`Asn1Read::read_header`] and
     /// [`Asn1Read::read_len`]. Variable time, for public values only.
     pub fn new(reader: &'a mut T, tag: &[u8]) -> io::Result<Self> {
-        let Some((&first, rest)) = tag.split_first().filter(|(first, _)| *first & 0x20 != 0) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "identifier octets not constructed for a BIT STRING",
-            ));
-        };
+        constructed(tag)?;
         let read = reader
             .read_header()?
             .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        Self::with_header(reader, &read, tag)
+    }
+
+    /// [`new`](Self::new) after [`read_header`](Asn1Read::read_header) has
+    /// read the identifier octets `read`, so that a field is told apart by its
+    /// tag first: reads the length octets and goes on as `new` does. A `tag`
+    /// that is not constructed is `io::ErrorKind::InvalidInput`; a `read` that
+    /// is neither `tag` nor its primitive form is
+    /// [`Asn1Error::UnexpectedTag`], as `io::ErrorKind::InvalidData`.
+    /// Variable time, for public values only.
+    pub fn with_header(reader: &'a mut T, read: &Asn1Tag, tag: &[u8]) -> io::Result<Self> {
+        let (first, rest) = constructed(tag)?;
         let read = read.as_bytes();
         let constructed = if read == tag {
             true
@@ -116,6 +123,18 @@ impl<'a, T: Asn1Read> Asn1BitStringReader<'a, T> {
     /// [`read`](Read::read) has given 0; `None` before. Constant time.
     pub fn unused_bits(&self) -> Option<u8> {
         self.done.then_some(self.unused)
+    }
+
+    /// Reads what is left of the bits, discarding them, and gives the reader
+    /// back with its cursor at the level of the BIT STRING again, with the
+    /// count of unused bits of the last octet. Errors of the input are those
+    /// of [`read`](Read::read). Dropped without `finish` before its end, it
+    /// leaves the cursor inside the BIT STRING. Variable time, for public
+    /// values only.
+    pub fn finish(mut self) -> io::Result<(&'a mut T, u8)> {
+        let mut buffer = [0u8; 1024];
+        while self.read(&mut buffer)? > 0 {}
+        Ok((self.reader, self.unused))
     }
 
     // Reads the count of unused bits that starts a segment of `length`
@@ -180,6 +199,19 @@ impl<T: Asn1Read> Read for Asn1BitStringReader<'_, T> {
             }
         }
     }
+}
+
+// The first identifier octet of `tag` and the rest, refusing a primitive one
+fn constructed(tag: &[u8]) -> io::Result<(u8, &[u8])> {
+    tag.split_first()
+        .filter(|(first, _)| *first & 0x20 != 0)
+        .map(|(first, rest)| (*first, rest))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "identifier octets not constructed for a BIT STRING",
+            )
+        })
 }
 
 fn invalid(error: Asn1Error) -> io::Error {
@@ -351,6 +383,26 @@ mod tests {
         assert_eq!(
             bits.finish(8).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn with_header_and_finish_give_the_count_and_the_reader_back() {
+        // BIT STRING, segmented, then INTEGER 5
+        let encoding = [
+            0x23, 0x80, 0x03, 0x02, 0x00, 0xAA, 0x03, 0x02, 0x04, 0xB0, 0x00, 0x00, 0x02, 0x01,
+            0x05,
+        ];
+        let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
+        let tag = reader.read_header().unwrap().unwrap();
+        let mut bits = Asn1BitStringReader::with_header(&mut reader, &tag, &[0x23]).unwrap();
+        let mut first = [0u8; 1];
+        assert_eq!(bits.read(&mut first).unwrap(), 1);
+        let (reader, unused) = bits.finish().unwrap();
+        assert_eq!(unused, 4);
+        assert_eq!(
+            reader.read_value::<Asn1Integer>().unwrap(),
+            Some(Asn1Integer::from(5))
         );
     }
 }
