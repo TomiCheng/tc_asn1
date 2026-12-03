@@ -27,7 +27,8 @@ them the crate has no dependencies. `tc_asn1_x500` and `tc_asn1_x509` 0.3
 are ported to it and require `std` as well.
 `tc_asn1_x500` has no features and depends on `tc_asn1` alone; `tc_asn1_x509`
 depends on `tc_asn1` and `tc_asn1_x500`, and its optional `chrono` feature adds
-`chrono` and turns on `tc_asn1`'s — CI enforces each with `cargo tree` on the
+`chrono` and turns on `tc_asn1`'s; `tc_asn1_cms` has no features and depends
+on the other three — CI enforces each with `cargo tree` on the
 `wasm32-unknown-unknown` target. `tc_asn1_x509`'s
 `Time` is the RFC 5280 profile: it refuses a GeneralizedTime with fractional
 seconds, which `tc_asn1` accepts, and writes its times to the second. The codec carries no protocol knowledge: OIDs, attribute types,

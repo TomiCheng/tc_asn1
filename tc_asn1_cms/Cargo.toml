@@ -5,7 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "CMS (RFC 5652) and CMS ECC (RFC 5753) structures on top of tc_asn1."
+description = "CMS (RFC 5652) structures and streaming readers and writers on top of tc_asn1."
+readme = "README.md"
+documentation = "https://docs.rs/tc_asn1_cms"
+keywords = ["cms", "pkcs7", "asn1", "rfc5652", "der"]
+categories = ["encoding", "parser-implementations", "cryptography"]
+include = ["src/**", "tests/**", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
 
 [dependencies]
 tc_asn1 = { version = "0.3.0", path = "../tc_asn1" }
