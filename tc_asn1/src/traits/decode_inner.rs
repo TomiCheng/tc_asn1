@@ -1,6 +1,5 @@
 use std::io::{self, Read};
 
-use crate::asn1_error::Asn1Error;
 use crate::{Asn1Reader, DecodingContext};
 
 /// Reads one complete TLV under the type's own tag, inside a decoding
@@ -34,21 +33,6 @@ pub trait DecodeInner: Sized {
 pub(crate) fn read_node<R: Read>(reader: &mut Asn1Reader<R>) -> io::Result<()> {
     if reader.read()?.is_none() {
         return Err(io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(())
-}
-
-pub(crate) fn expect_tag<R: Read>(
-    reader: &Asn1Reader<R>,
-    tag: &[u8],
-    context: &DecodingContext,
-) -> io::Result<()> {
-    let header = reader.header();
-    if !header.starts_with(tag) {
-        return Err(Asn1Error::UnexpectedTag.into());
-    }
-    if context.is_der() && !reader.is_der_length() {
-        return Err(Asn1Error::NotDer.into());
     }
     Ok(())
 }

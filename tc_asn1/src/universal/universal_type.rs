@@ -6,8 +6,7 @@ macro_rules! universal_type {
                 reader: &mut crate::Asn1Reader<R>,
                 context: &mut crate::DecodingContext,
             ) -> std::io::Result<Self> {
-                crate::traits::decode_inner::expect_tag(reader, Self::TAG, context)?;
-                <Self as crate::DecodeContent>::decode_content_from_reader(reader, context)
+                crate::extensions::Asn1ReaderDecode::decode_tagged(reader, Self::TAG, context)
             }
         }
 

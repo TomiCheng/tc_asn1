@@ -2,6 +2,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 use super::integer_octets::{malformed, minimal_signed, validate_integer_octets};
+use crate::extensions::Asn1ReaderDecode;
 use crate::traits::decode_content::read_primitive_contents;
 use crate::{
     Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
@@ -298,8 +299,7 @@ impl DecodeInner for Asn1Integer {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        crate::traits::decode_inner::expect_tag(reader, Self::TAG, context)?;
-        Self::decode_content_from_reader(reader, context)
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 

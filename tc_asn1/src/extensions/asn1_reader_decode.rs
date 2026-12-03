@@ -37,10 +37,8 @@ pub trait Asn1ReaderDecode {
     /// The contents of the current node decoded as a `T`, once the caller
     /// has checked its identifier. Under DER a length not in the DER form
     /// is [`Asn1Error::NotDer`].
-    fn decode_contents<T: DecodeContent>(
-        &mut self,
-        context: &mut DecodingContext,
-    ) -> io::Result<T>;
+    fn decode_contents<T: DecodeContent>(&mut self, context: &mut DecodingContext)
+    -> io::Result<T>;
 
     /// The value under identifier `tag` (its own or an IMPLICIT one), its
     /// contents read as a `T`. Another identifier is
@@ -56,8 +54,7 @@ pub trait Asn1ReaderDecode {
     /// caller has checked. An empty wrapper is `UnexpectedEof` and a second
     /// element `InvalidData`; under DER a length not in the DER form is
     /// [`Asn1Error::NotDer`].
-    fn decode_explicit<T: DecodeInner>(&mut self, context: &mut DecodingContext)
-    -> io::Result<T>;
+    fn decode_explicit<T: DecodeInner>(&mut self, context: &mut DecodingContext) -> io::Result<T>;
 }
 
 impl<R: Read> Asn1ReaderDecode for Asn1Reader<R> {
@@ -90,10 +87,7 @@ impl<R: Read> Asn1ReaderDecode for Asn1Reader<R> {
         self.decode_contents(context)
     }
 
-    fn decode_explicit<T: DecodeInner>(
-        &mut self,
-        context: &mut DecodingContext,
-    ) -> io::Result<T> {
+    fn decode_explicit<T: DecodeInner>(&mut self, context: &mut DecodingContext) -> io::Result<T> {
         if context.is_der() && !self.is_der_length() {
             return Err(Asn1Error::NotDer.into());
         }
@@ -139,11 +133,15 @@ mod tests {
 
     #[test]
     fn decode_tagged_reads_the_contents_under_an_own_or_implicit_tag() {
-        let own: Asn1Integer =
-            decode(&[0x02, 0x01, 0x05], true, |r, c| r.decode_tagged(&[0x02], c)).unwrap();
+        let own: Asn1Integer = decode(&[0x02, 0x01, 0x05], true, |r, c| {
+            r.decode_tagged(&[0x02], c)
+        })
+        .unwrap();
         assert_eq!(own, Asn1Integer::from(5));
-        let implicit: Asn1Integer =
-            decode(&[0x80, 0x01, 0x05], true, |r, c| r.decode_tagged(&[0x80], c)).unwrap();
+        let implicit: Asn1Integer = decode(&[0x80, 0x01, 0x05], true, |r, c| {
+            r.decode_tagged(&[0x80], c)
+        })
+        .unwrap();
         assert_eq!(implicit, Asn1Integer::from(5));
     }
 
@@ -155,19 +153,29 @@ mod tests {
         .unwrap_err();
         assert_eq!(asn1_error(error), Some(Asn1Error::UnexpectedTag));
         let long = [0x02, 0x81, 0x01, 0x05];
-        assert!(decode(&long, false, |r, c| r.decode_tagged::<Asn1Integer>(&[0x02], c)).is_ok());
-        let error =
-            decode(&long, true, |r, c| r.decode_tagged::<Asn1Integer>(&[0x02], c)).unwrap_err();
+        assert!(
+            decode(&long, false, |r, c| r
+                .decode_tagged::<Asn1Integer>(&[0x02], c))
+            .is_ok()
+        );
+        let error = decode(&long, true, |r, c| {
+            r.decode_tagged::<Asn1Integer>(&[0x02], c)
+        })
+        .unwrap_err();
         assert_eq!(asn1_error(error), Some(Asn1Error::NotDer));
     }
 
     #[test]
     fn decode_explicit_takes_exactly_one_value_from_the_wrapper() {
-        let value: Asn1Integer =
-            decode(&[0xA0, 0x03, 0x02, 0x01, 0x05], true, |r, c| r.decode_explicit(c)).unwrap();
+        let value: Asn1Integer = decode(&[0xA0, 0x03, 0x02, 0x01, 0x05], true, |r, c| {
+            r.decode_explicit(c)
+        })
+        .unwrap();
         assert_eq!(value, Asn1Integer::from(5));
-        let error =
-            decode(&[0xA0, 0x00], true, |r, c| r.decode_explicit::<Asn1Integer>(c)).unwrap_err();
+        let error = decode(&[0xA0, 0x00], true, |r, c| {
+            r.decode_explicit::<Asn1Integer>(c)
+        })
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
         let two = [0xA0, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06];
         let error = decode(&two, true, |r, c| r.decode_explicit::<Asn1Integer>(c)).unwrap_err();

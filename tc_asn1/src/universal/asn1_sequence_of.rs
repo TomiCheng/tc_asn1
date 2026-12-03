@@ -1,6 +1,6 @@
 use std::io::{self, Read, Write};
 
-use crate::traits::decode_inner::expect_tag;
+use crate::extensions::Asn1ReaderDecode;
 use crate::traits::encode_tagged::{
     constructed_tag, default_encode_tagged_to_writer, default_encoded_len_tagged,
 };
@@ -90,8 +90,7 @@ impl<T: DecodeInner> DecodeInner for Asn1SequenceOf<T> {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        expect_tag(reader, Self::TAG, context)?;
-        Self::decode_content_from_reader(reader, context)
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
