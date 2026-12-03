@@ -124,7 +124,8 @@ impl DecodeContent for ObjectDigestInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let number = u64::try_from(&fields.field::<Asn1Enumerated>(context)?)
             .map_err(|_| Asn1Error::MalformedValue)?;
         let kind = DigestedObjectType::from_number(

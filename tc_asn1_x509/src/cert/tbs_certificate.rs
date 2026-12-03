@@ -212,7 +212,8 @@ impl DecodeInner for TbsCertificate {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context)?;
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
         let version: Asn1Integer =
             children.field_explicit_default([0xA0], Asn1Integer::from(0), context)?;
         let serial_number: Asn1Integer = children.field(context)?;

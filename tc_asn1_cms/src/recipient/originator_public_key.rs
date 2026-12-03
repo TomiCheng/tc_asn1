@@ -68,7 +68,8 @@ impl DecodeContent for OriginatorPublicKey {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let algorithm = fields.field(context)?;
         let public_key = fields.field(context)?;
         fields.finish()?;

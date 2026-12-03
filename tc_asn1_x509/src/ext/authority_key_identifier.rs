@@ -145,7 +145,8 @@ impl DecodeInner for AuthorityKeyIdentifier {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let key_identifier =
             fields.field_implicit_opt::<Asn1OctetString>(KEY_IDENTIFIER, context)?;
         let authority_cert_issuer =

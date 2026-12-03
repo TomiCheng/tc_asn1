@@ -164,7 +164,8 @@ impl DecodeContent for DeltaCertificateDescriptor {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let serial_number = fields.field(context)?;
         let signature = fields.field_explicit_opt::<AlgorithmIdentifier>(SIGNATURE, context)?;
         let issuer = fields.field_explicit_opt::<Name>(ISSUER, context)?;

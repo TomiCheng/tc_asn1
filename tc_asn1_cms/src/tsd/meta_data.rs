@@ -96,7 +96,8 @@ impl DecodeContent for MetaData {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let hash_protected = fields.field(context)?;
         let file_name = fields.field_opt(context)?;
         let media_type = fields.field_opt(context)?;

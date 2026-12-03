@@ -95,7 +95,8 @@ impl DecodeContent for PasswordRecipientInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let version: Asn1Integer = fields.field(context)?;
         let key_derivation_algorithm = fields.field_implicit_opt([0xa0], context)?;
         let key_encryption_algorithm = fields.field(context)?;

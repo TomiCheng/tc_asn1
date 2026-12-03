@@ -108,7 +108,8 @@ impl DecodeInner for Extension {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context)?;
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
         let extn_id: Asn1Oid = children.field(context)?;
         let critical = children.field_default(Asn1Boolean::from(false), context)?;
         let extn_value: Asn1OctetString = children.field(context)?;

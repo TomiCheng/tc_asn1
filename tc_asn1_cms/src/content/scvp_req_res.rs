@@ -63,7 +63,8 @@ impl DecodeContent for ScvpReqRes {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let request = fields.field_explicit_opt::<ContentInfo>([0xa0], context)?;
         let response = fields.field(context)?;
         fields.finish()?;

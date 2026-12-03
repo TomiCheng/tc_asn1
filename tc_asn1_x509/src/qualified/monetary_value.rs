@@ -75,7 +75,8 @@ impl DecodeContent for MonetaryValue {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let currency = fields.field(context)?;
         let amount = fields.field::<Asn1Integer>(context)?;
         let exponent = fields.field::<Asn1Integer>(context)?;

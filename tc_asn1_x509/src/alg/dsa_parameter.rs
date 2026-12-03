@@ -69,7 +69,8 @@ impl DecodeContent for DsaParameter {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let p = fields.field(context)?;
         let q = fields.field(context)?;
         let g = fields.field(context)?;

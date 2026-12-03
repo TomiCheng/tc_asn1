@@ -74,7 +74,8 @@ impl DecodeInner for RevokedCertificate {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let user_certificate = fields.field(context)?;
         let revocation_date = fields.field(context)?;
         let extensions = fields.field_opt(context)?;

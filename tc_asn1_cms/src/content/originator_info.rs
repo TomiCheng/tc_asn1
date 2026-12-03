@@ -106,7 +106,8 @@ impl DecodeContent for OriginatorInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let certificates = fields.field_implicit_opt([0xa0], context)?;
         let crls = fields.field_implicit_opt([0xa1], context)?;
         fields.finish()?;

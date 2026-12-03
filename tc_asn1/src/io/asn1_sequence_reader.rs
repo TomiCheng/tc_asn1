@@ -25,7 +25,8 @@ use crate::{Asn1Reader, DecodeContent, DecodeInner, DecodingContext, Kind, Tagge
 /// let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
 /// reader.read()?;
 ///
-/// let mut fields = Asn1SequenceReader::with_reader(&mut reader, &context)?;
+/// let mut fields = Asn1SequenceReader::with_reader(&mut reader, &context);
+/// fields.init()?;
 /// let number: Asn1Integer = fields.field(&mut context)?;
 /// let flag = fields.field_explicit_opt::<Asn1Boolean>([0xA0], &mut context)?;
 /// let other = fields.field_explicit_opt::<Asn1Boolean>([0xA1], &mut context)?;
@@ -38,12 +39,23 @@ use crate::{Asn1Reader, DecodeContent, DecodeInner, DecodingContext, Kind, Tagge
 /// ```
 pub struct Asn1SequenceReader<R: Read, A: BorrowMut<Asn1Reader<R>>> {
     reader: A,
+    check: Check,
     next: Next,
     _read: PhantomData<R>,
 }
 
+// What init checks of the node the reader is at
+enum Check {
+    // The identifier octets, and under DER the length form
+    Tag { tag: Vec<u8>, der: bool },
+    // Only that it is constructed; the caller has checked the identifier
+    Contents,
+}
+
 // Where the reader stands between fields
 enum Next {
+    // init has not checked the node yet
+    New,
     // The next element has not been read yet
     Unread,
     // An element has been read and an optional field left it for the next
@@ -53,61 +65,85 @@ enum Next {
 }
 
 impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
-    /// Called once `read` has given `Begin`, tagged SEQUENCE.
-    pub fn with_reader(reader: A, context: &DecodingContext) -> io::Result<Self> {
+    /// A SEQUENCE under its universal tag: [`new`](Self::new) with `30`.
+    /// Constant time: reads nothing.
+    pub fn with_reader(reader: A, context: &DecodingContext) -> Self {
         Self::new(reader, tag::SEQUENCE, context)
     }
 
     /// `tag` is the constructed identifier the SEQUENCE carries, its own or
-    /// an IMPLICIT one. Under DER the length must be in the DER form.
-    pub fn new(mut reader: A, tag: &[u8], context: &DecodingContext) -> io::Result<Self> {
-        if tag.first().is_none_or(|first| first & 0x20 == 0) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "identifier octets not constructed for a SEQUENCE",
-            ));
-        }
-        let current = reader.borrow_mut();
-        let found = current.tag();
-        if found.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "new only after read gives Begin",
-            ));
-        }
-        if found != tag {
-            return Err(Asn1Error::UnexpectedTag.into());
-        }
-        if context.is_der() && !current.is_der_length() {
-            return Err(Asn1Error::NotDer.into());
-        }
-        Ok(Self {
+    /// an IMPLICIT one; under a DER `context` the length must be in the DER
+    /// form. Nothing is checked or read until [`init`](Self::init). Constant
+    /// time: reads nothing.
+    pub fn new(reader: A, tag: &[u8], context: &DecodingContext) -> Self {
+        Self::with_check(
             reader,
-            next: Next::Unread,
-            _read: PhantomData,
-        })
+            Check::Tag {
+                tag: tag.to_vec(),
+                der: context.is_der(),
+            },
+        )
     }
 
     /// The fields of a constructed value whose identifier the caller has
     /// already checked, such as in
     /// [`decode_content_from_reader`](crate::DecodeContent::decode_content_from_reader)
-    /// under an IMPLICIT tag. A primitive node is `InvalidData`.
-    pub fn from_contents(mut reader: A) -> io::Result<Self> {
-        match reader.borrow_mut().kind() {
-            Some(Kind::Begin) => Ok(Self {
-                reader,
-                next: Next::Unread,
-                _read: PhantomData,
-            }),
-            Some(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "primitive encoding of a constructed type",
-            )),
-            None => Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "from_contents only after read gives Begin",
-            )),
+    /// under an IMPLICIT tag. Nothing is checked or read until
+    /// [`init`](Self::init). Constant time: reads nothing.
+    pub fn from_contents(reader: A) -> Self {
+        Self::with_check(reader, Check::Contents)
+    }
+
+    fn with_check(reader: A, check: Check) -> Self {
+        Self {
+            reader,
+            check,
+            next: Next::New,
+            _read: PhantomData,
         }
+    }
+
+    /// Checks the node the reader is at, once `read` has given its `Begin`.
+    /// Called once, before the fields. A `tag` that is not constructed, or
+    /// no node, is `InvalidInput`; another identifier is `UnexpectedTag`;
+    /// under DER a length not in the DER form is `NotDer`. After
+    /// [`from_contents`](Self::from_contents) only the node is checked, and a
+    /// primitive one is `InvalidData`. Variable time: branches only on the
+    /// encoding structure.
+    pub fn init(&mut self) -> io::Result<()> {
+        if !matches!(self.next, Next::New) {
+            return Err(misuse("init once, before the fields"));
+        }
+        let current = self.reader.borrow_mut();
+        match &self.check {
+            Check::Tag { tag, der } => {
+                if tag.first().is_none_or(|first| first & 0x20 == 0) {
+                    return Err(misuse("identifier octets not constructed for a SEQUENCE"));
+                }
+                let found = current.tag();
+                if found.is_empty() {
+                    return Err(misuse("init only after read gives Begin"));
+                }
+                if found != tag.as_slice() {
+                    return Err(Asn1Error::UnexpectedTag.into());
+                }
+                if *der && !current.is_der_length() {
+                    return Err(Asn1Error::NotDer.into());
+                }
+            }
+            Check::Contents => match current.kind() {
+                Some(Kind::Begin) => {}
+                Some(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "primitive encoding of a constructed type",
+                    ));
+                }
+                None => return Err(misuse("init only after read gives Begin")),
+            },
+        }
+        self.next = Next::Unread;
+        Ok(())
     }
 
     /// A required field: the next element as a `T`. A SEQUENCE that ends
@@ -253,7 +289,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
 
     /// Reads the end of the SEQUENCE and gives back the reader, past this
     /// value. An element after the last field, one an optional field left
-    /// included, is `InvalidData`.
+    /// included, is `InvalidData`. Before [`init`](Self::init) it is
+    /// `InvalidInput`, as are the field methods.
     pub fn finish(mut self) -> io::Result<A> {
         if self.advance()? {
             return Err(io::Error::new(
@@ -266,6 +303,9 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
 
     // Reads the next element unless one is pending; true when there is one
     fn advance(&mut self) -> io::Result<bool> {
+        if let Next::New = self.next {
+            return Err(misuse("the fields after init"));
+        }
         if let Next::Unread = self.next {
             self.next = match self.reader.borrow_mut().read()? {
                 Some(Kind::End) => Next::Ended,
@@ -299,6 +339,10 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
             _ => Asn1Error::UnexpectedTag.into(),
         }
     }
+}
+
+fn misuse(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 fn or_default<T: PartialEq>(
@@ -348,7 +392,8 @@ mod tests {
         ];
         let mut reader = started(&encoding);
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(&mut reader, &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(&mut reader, &context);
+        fields.init().unwrap();
         let number: Asn1Integer = fields.field(&mut context).unwrap();
         let flag: Asn1Boolean = fields.field(&mut context).unwrap();
         fields.finish().unwrap();
@@ -362,24 +407,29 @@ mod tests {
     fn an_indefinite_length_is_read_under_ber_and_refused_under_der() {
         let encoding = [0x30, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00];
         let mut context = ber();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let number: Asn1Integer = fields.field(&mut context).unwrap();
         assert_eq!(number, Asn1Integer::from(5));
         fields.finish().unwrap();
 
         let error = Asn1SequenceReader::with_reader(started(&encoding), &der())
-            .err()
-            .unwrap();
+            .init()
+            .unwrap_err();
         assert_eq!(asn1_error(error), Asn1Error::NotDer);
     }
 
     #[test]
     fn a_long_form_length_is_refused_under_der() {
         let encoding = [0x30, 0x81, 0x03, 0x02, 0x01, 0x05];
-        assert!(Asn1SequenceReader::with_reader(started(&encoding), &ber()).is_ok());
+        assert!(
+            Asn1SequenceReader::with_reader(started(&encoding), &ber())
+                .init()
+                .is_ok()
+        );
         let error = Asn1SequenceReader::with_reader(started(&encoding), &der())
-            .err()
-            .unwrap();
+            .init()
+            .unwrap_err();
         assert_eq!(asn1_error(error), Asn1Error::NotDer);
     }
 
@@ -387,14 +437,15 @@ mod tests {
     fn an_implicit_tag_is_taken_and_another_tag_is_refused() {
         let encoding = [0xA1, 0x03, 0x02, 0x01, 0x05];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::new(started(&encoding), &[0xA1], &context).unwrap();
+        let mut fields = Asn1SequenceReader::new(started(&encoding), &[0xA1], &context);
+        fields.init().unwrap();
         let number: Asn1Integer = fields.field(&mut context).unwrap();
         assert_eq!(number, Asn1Integer::from(5));
         fields.finish().unwrap();
 
         let error = Asn1SequenceReader::with_reader(started(&encoding), &context)
-            .err()
-            .unwrap();
+            .init()
+            .unwrap_err();
         assert_eq!(asn1_error(error), Asn1Error::UnexpectedTag);
     }
 
@@ -402,7 +453,8 @@ mod tests {
     fn a_missing_field_is_an_unexpected_end() {
         let encoding = [0x30, 0x03, 0x02, 0x01, 0x05];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let _: Asn1Integer = fields.field(&mut context).unwrap();
         let error = fields.field::<Asn1Integer>(&mut context).err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
@@ -412,7 +464,8 @@ mod tests {
     fn an_element_after_the_last_field_is_invalid_data() {
         let encoding = [0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x06];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let _: Asn1Integer = fields.field(&mut context).unwrap();
         let error = fields.finish().err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -422,21 +475,22 @@ mod tests {
     fn a_primitive_tag_or_no_node_is_misuse() {
         let encoding = [0x30, 0x00];
         let error = Asn1SequenceReader::new(started(&encoding), &[0x10], &der())
-            .err()
-            .unwrap();
+            .init()
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
 
         let fresh = Asn1Reader::new(&encoding[..], DecodingOptions::default());
         let error = Asn1SequenceReader::with_reader(fresh, &der())
-            .err()
-            .unwrap();
+            .init()
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
     fn an_owned_reader_comes_back_from_finish() {
         let encoding = [0x30, 0x00, 0x02, 0x01, 0x05];
-        let fields = Asn1SequenceReader::with_reader(started(&encoding), &der()).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &der());
+        fields.init().unwrap();
         let mut reader = fields.finish().unwrap();
         let next = Asn1Integer::decode_from_reader(&mut reader).unwrap();
         assert_eq!(next, Asn1Integer::from(5));
@@ -449,7 +503,8 @@ mod tests {
             0x30, 0x0C, 0x02, 0x01, 0x05, 0x81, 0x02, 0x00, 0xAA, 0xA3, 0x03, 0x01, 0x01, 0xFF,
         ];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let version = fields
             .field_explicit_default([0xA0], Asn1Integer::from(0), &mut context)
             .unwrap();
@@ -479,7 +534,8 @@ mod tests {
     fn an_element_no_optional_field_took_is_refused_by_finish() {
         let encoding = [0x30, 0x03, 0x01, 0x01, 0xFF];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         assert_eq!(fields.field_opt::<Asn1Integer>(&mut context).unwrap(), None);
         let error = fields.finish().err().unwrap();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
@@ -489,7 +545,8 @@ mod tests {
     fn a_required_tagged_field_that_is_absent_is_an_unexpected_tag_or_end() {
         let encoding = [0x30, 0x03, 0x01, 0x01, 0xFF];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let error = fields
             .field_explicit::<Asn1Boolean>([0xA0], &mut context)
             .err()
@@ -507,7 +564,8 @@ mod tests {
     fn an_explicit_wrapper_holds_exactly_one_value() {
         let empty = [0x30, 0x02, 0xA0, 0x00];
         let mut context = ber();
-        let mut fields = Asn1SequenceReader::with_reader(started(&empty), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&empty), &context);
+        fields.init().unwrap();
         let error = fields
             .field_explicit::<Asn1Integer>([0xA0], &mut context)
             .err()
@@ -515,7 +573,8 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
 
         let two = [0x30, 0x08, 0xA0, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02];
-        let mut fields = Asn1SequenceReader::with_reader(started(&two), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&two), &context);
+        fields.init().unwrap();
         let error = fields
             .field_explicit::<Asn1Integer>([0xA0], &mut context)
             .err()
@@ -527,7 +586,8 @@ mod tests {
     fn a_written_default_is_refused_under_der_and_taken_under_ber() {
         let encoding = [0x30, 0x05, 0xA0, 0x03, 0x02, 0x01, 0x00];
         let mut context = ber();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let version = fields
             .field_explicit_default([0xA0], Asn1Integer::from(0), &mut context)
             .unwrap();
@@ -535,7 +595,8 @@ mod tests {
         fields.finish().unwrap();
 
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let error = fields
             .field_explicit_default([0xA0], Asn1Integer::from(0), &mut context)
             .err()
@@ -547,14 +608,15 @@ mod tests {
     fn from_contents_takes_any_constructed_tag_and_refuses_a_primitive_node() {
         let encoding = [0xA5, 0x03, 0x02, 0x01, 0x05];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::from_contents(started(&encoding)).unwrap();
+        let mut fields = Asn1SequenceReader::from_contents(started(&encoding));
+        fields.init().unwrap();
         let number: Asn1Integer = fields.field(&mut context).unwrap();
         assert_eq!(number, Asn1Integer::from(5));
         fields.finish().unwrap();
 
         let error = Asn1SequenceReader::from_contents(started(&[0x85, 0x00]))
-            .err()
-            .unwrap();
+            .init()
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
@@ -562,7 +624,8 @@ mod tests {
     fn peek_tag_shows_the_next_identifier_without_taking_the_element() {
         let encoding = [0x30, 0x03, 0x02, 0x01, 0x05];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         assert_eq!(fields.peek_tag().unwrap(), Some(&[0x02][..]));
         assert_eq!(fields.peek_tag().unwrap(), Some(&[0x02][..]));
         let number: Asn1Integer = fields.field(&mut context).unwrap();
@@ -576,17 +639,41 @@ mod tests {
         let explicit = [0x30, 0x06, 0xA0, 0x81, 0x03, 0x02, 0x01, 0x05];
         let implicit = [0x30, 0x05, 0x81, 0x81, 0x01, 0x00, 0x00];
         let mut context = der();
-        let mut fields = Asn1SequenceReader::with_reader(started(&explicit), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&explicit), &context);
+        fields.init().unwrap();
         let error = fields
             .field_explicit::<Asn1Integer>([0xA0], &mut context)
             .err()
             .unwrap();
         assert_eq!(asn1_error(error), Asn1Error::NotDer);
-        let mut fields = Asn1SequenceReader::with_reader(started(&implicit), &context).unwrap();
+        let mut fields = Asn1SequenceReader::with_reader(started(&implicit), &context);
+        fields.init().unwrap();
         let error = fields
             .field_implicit::<Asn1BitString>([0x81], &mut context)
             .err()
             .unwrap();
         assert_eq!(asn1_error(error), Asn1Error::NotDer);
+    }
+
+    #[test]
+    fn new_reads_nothing_and_the_fields_wait_for_init() {
+        let encoding = [0x30, 0x03, 0x02, 0x01, 0x05];
+        let mut context = der();
+        let mut reader = started(&encoding);
+        let mut fields = Asn1SequenceReader::with_reader(&mut reader, &context);
+        let error = fields.field::<Asn1Integer>(&mut context).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        fields.init().unwrap();
+        let error = fields.init().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        let number: Asn1Integer = fields.field(&mut context).unwrap();
+        assert_eq!(number, Asn1Integer::from(5));
+        fields.finish().unwrap();
+
+        let error = Asn1SequenceReader::with_reader(started(&encoding), &context)
+            .finish()
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 }

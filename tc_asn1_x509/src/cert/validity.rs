@@ -52,7 +52,8 @@ impl DecodeInner for Validity {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context)?;
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
         let not_before: Time = children.field(context)?;
         let not_after: Time = children.field(context)?;
         children.finish()?;

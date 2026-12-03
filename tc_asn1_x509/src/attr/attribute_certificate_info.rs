@@ -163,7 +163,8 @@ impl DecodeInner for AttributeCertificateInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         if fields.field::<Asn1Integer>(context)? != Asn1Integer::from(1) {
             return Err(Asn1Error::MalformedValue.into());
         }

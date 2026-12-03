@@ -150,7 +150,8 @@ impl DecodeContent for AttributeCertificate {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let acinfo_raw: Asn1Any = fields.field(context)?;
         let (_, acinfo) = AttributeCertificateInfo::decode_inner(acinfo_raw.raw(), context)?;
         let signature_algorithm = fields.field(context)?;

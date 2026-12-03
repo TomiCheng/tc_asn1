@@ -125,7 +125,8 @@ impl DecodeInner for CertificateList {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let tbs_raw: Asn1Any = fields.field(context)?;
         let (_, tbs) = TbsCertList::decode_inner(tbs_raw.raw(), context)?;
         let signature_algorithm = fields.field(context)?;

@@ -61,6 +61,11 @@ around them.
   arguments and return `Self`; the new `init` checks the tag and the buffer
   and writes the header, and writing or `finish` before it is
   `InvalidInput`.
+- `Asn1BitStringReader`, `Asn1BitStringWriter` and `Asn1SequenceReader` take
+  the same flow: their constructors, `from_contents` included, only take
+  their arguments and return `Self`, and the new `init` does the checks and
+  the first read or write. `Asn1SequenceReader::new` still takes the
+  context, for whether DER applies.
 - `Children::peek` returns `io::Result<Option<Asn1Ref>>`. The OPTIONAL and
   DEFAULT reads report an element that fails to parse instead of leaving it
   for `end`.

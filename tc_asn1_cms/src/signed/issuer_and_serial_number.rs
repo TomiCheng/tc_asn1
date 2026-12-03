@@ -75,7 +75,8 @@ impl DecodeContent for IssuerAndSerialNumber {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let issuer = fields.field(context)?;
         let serial_number = fields.field(context)?;
         fields.finish()?;

@@ -164,7 +164,8 @@ impl DecodeContent for IetfAttrSyntax {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let policy_authority =
             fields.field_implicit_opt::<GeneralNames>(POLICY_AUTHORITY, context)?;
         let values = fields.field::<Asn1SequenceOf<IetfAttrValue>>(context)?;

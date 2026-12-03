@@ -136,7 +136,8 @@ impl DecodeContent for PersonalData {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let name_or_pseudonym = fields.field(context)?;
         let name_distinguisher = fields.field_implicit_opt(NAME_DISTINGUISHER, context)?;
         let date_of_birth = fields.field_implicit_opt(DATE_OF_BIRTH, context)?;

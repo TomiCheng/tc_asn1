@@ -95,7 +95,8 @@ impl DecodeContent for EdiPartyName {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let name_assigner = fields.field_explicit_opt(NAME_ASSIGNER, context)?;
         let party_name = fields.field_explicit(PARTY_NAME, context)?;
         fields.finish()?;

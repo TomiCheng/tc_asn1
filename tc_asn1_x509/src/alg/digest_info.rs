@@ -55,7 +55,8 @@ impl DecodeInner for DigestInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context)?;
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
         let digest_algorithm: AlgorithmIdentifier = children.field(context)?;
         let digest: Asn1OctetString = children.field(context)?;
         children.finish()?;

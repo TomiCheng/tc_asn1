@@ -79,7 +79,8 @@ impl DecodeContent for RecipientKeyIdentifier {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let subject_key_identifier = fields.field(context)?;
         let date = fields.field_opt(context)?;
         let other = fields.field_opt(context)?;

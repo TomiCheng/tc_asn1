@@ -84,7 +84,8 @@ impl DecodeInner for PrivateKeyUsagePeriod {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let start = fields.field_implicit_opt::<Asn1GeneralizedTime>([0x80], context)?;
         let end = fields.field_implicit_opt::<Asn1GeneralizedTime>([0x81], context)?;
         fields.finish()?;

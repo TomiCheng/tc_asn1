@@ -118,7 +118,8 @@ impl DecodeInner for NameConstraints {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let permitted_subtrees =
             fields.field_implicit_opt::<GeneralSubtrees>(PERMITTED_SUBTREES, context)?;
         let excluded_subtrees =

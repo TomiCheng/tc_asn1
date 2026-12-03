@@ -71,7 +71,8 @@ impl DecodeContent for GcmParameters {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let nonce = fields.field(context)?;
         let icv_len = fields.field_default(Asn1Integer::from(DEFAULT_ICV_LEN), context)?;
         fields.finish()?;

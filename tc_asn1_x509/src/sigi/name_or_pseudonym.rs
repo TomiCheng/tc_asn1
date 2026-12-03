@@ -66,7 +66,8 @@ impl DecodeContent for SurAndGivenName {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let surname = fields.field(context)?;
         let given_name = fields.field(context)?;
         fields.finish()?;

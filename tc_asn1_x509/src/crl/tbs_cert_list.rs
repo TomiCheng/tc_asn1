@@ -148,7 +148,8 @@ impl DecodeInner for TbsCertList {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let version = match fields.field_opt::<Asn1Integer>(context)? {
             None => Version::V1,
             Some(value) if value == Asn1Integer::from(1) => Version::V2,

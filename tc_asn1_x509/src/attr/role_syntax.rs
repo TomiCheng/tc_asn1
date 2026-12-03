@@ -64,7 +64,8 @@ impl DecodeContent for RoleSyntax {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let role_authority = fields.field_implicit_opt::<GeneralNames>(ROLE_AUTHORITY, context)?;
         let role_name = fields.field_explicit::<GeneralName>(ROLE_NAME, context)?;
         fields.finish()?;

@@ -93,7 +93,8 @@ impl DecodeContent for EncryptedContentInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let content_type = fields.field(context)?;
         let content_encryption_algorithm = fields.field(context)?;
         let encrypted_content = match fields.field_implicit_opt::<Octets>([0x80], context)? {

@@ -61,7 +61,8 @@ impl DecodeContent for MqvUserKeyingMaterial {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let ephemeral_public_key = fields.field(context)?;
         let added_ukm = fields.field_explicit_opt::<Asn1OctetString>([0xa0], context)?;
         fields.finish()?;

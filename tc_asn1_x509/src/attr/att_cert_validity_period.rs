@@ -65,7 +65,8 @@ impl DecodeInner for AttCertValidityPeriod {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let start = fields.field(context)?;
         let end = fields.field(context)?;
         fields.finish()?;

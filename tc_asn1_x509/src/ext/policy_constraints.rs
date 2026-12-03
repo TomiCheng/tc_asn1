@@ -88,7 +88,8 @@ impl DecodeInner for PolicyConstraints {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let explicit = fields.field_implicit_opt::<Asn1Integer>([0x80], context)?;
         let mapping = fields.field_implicit_opt::<Asn1Integer>([0x81], context)?;
         fields.finish()?;

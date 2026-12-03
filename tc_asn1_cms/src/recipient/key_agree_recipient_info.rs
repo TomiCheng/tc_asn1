@@ -134,7 +134,8 @@ impl DecodeContent for KeyAgreeRecipientInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let version: Asn1Integer = fields.field(context)?;
         let originator = fields.field_explicit::<OriginatorIdentifierOrKey>([0xa0], context)?;
         let ukm = fields.field_explicit_opt::<Asn1OctetString>([0xa1], context)?;

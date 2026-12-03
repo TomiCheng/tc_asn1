@@ -186,7 +186,8 @@ impl DecodeContent for SignedData {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let version: Asn1Integer = fields.field(context)?;
         let digest_algorithms = fields.field(context)?;
         let encap_content_info = fields.field(context)?;

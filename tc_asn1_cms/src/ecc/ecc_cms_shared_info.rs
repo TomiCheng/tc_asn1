@@ -83,7 +83,8 @@ impl DecodeInner for EccCmsSharedInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let key_info = fields.field(context)?;
         let entity_u_info = fields.field_explicit_opt::<Asn1OctetString>([0xa0], context)?;
         let supp_pub_info = fields.field_explicit::<Asn1OctetString>([0xa2], context)?;

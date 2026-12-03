@@ -82,7 +82,8 @@ impl DecodeContent for V2Form {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let issuer_name = fields.field_opt::<GeneralNames>(context)?;
         let base_certificate_id = fields.field_implicit_opt::<IssuerSerial>([0xa0], context)?;
         let object_digest_info = fields.field_implicit_opt::<ObjectDigestInfo>([0xa1], context)?;

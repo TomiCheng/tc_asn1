@@ -118,7 +118,8 @@ impl DecodeContent for AlgorithmIdentifier {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut children = Asn1SequenceReader::from_contents(reader)?;
+        let mut children = Asn1SequenceReader::from_contents(reader);
+        children.init()?;
         let algorithm: Asn1Oid = children.field(context)?;
         let parameters = children.field_any_opt(context)?;
         children.finish()?;

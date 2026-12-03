@@ -96,7 +96,8 @@ impl DecodeContent for BiometricData {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let type_of_biometric_data = fields.field(context)?;
         let hash_algorithm = fields.field(context)?;
         let biometric_data_hash = fields.field(context)?;

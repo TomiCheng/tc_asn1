@@ -182,7 +182,8 @@ impl DecodeInner for AttributeTypeAndValue {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let attribute_type: Asn1Oid = fields.field(context)?;
         let value: AttributeValue = fields.field(context)?;
         fields.finish()?;

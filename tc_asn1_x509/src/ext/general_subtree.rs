@@ -98,7 +98,8 @@ impl DecodeContent for GeneralSubtree {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let base = fields.field(context)?;
         let minimum = fields.field_implicit_default(MINIMUM, Asn1Integer::from(0), context)?;
         let maximum = fields.field_implicit_opt::<Asn1Integer>(MAXIMUM, context)?;

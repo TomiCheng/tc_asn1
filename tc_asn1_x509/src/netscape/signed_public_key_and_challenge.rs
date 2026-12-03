@@ -69,7 +69,8 @@ impl DecodeContent for SignedPublicKeyAndChallenge {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let public_key_and_challenge = fields.field(context)?;
         let signature_algorithm = fields.field(context)?;
         let signature = fields.field(context)?;

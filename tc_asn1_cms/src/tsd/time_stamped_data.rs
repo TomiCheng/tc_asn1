@@ -128,7 +128,8 @@ impl DecodeContent for TimeStampedData {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let version: Asn1Integer = fields.field(context)?;
         let data_uri = fields.field_opt(context)?;
         let meta_data = fields.field_opt(context)?;

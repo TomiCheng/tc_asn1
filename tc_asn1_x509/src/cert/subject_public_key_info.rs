@@ -76,7 +76,8 @@ impl DecodeContent for SubjectPublicKeyInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut children = Asn1SequenceReader::from_contents(reader)?;
+        let mut children = Asn1SequenceReader::from_contents(reader);
+        children.init()?;
         let algorithm: AlgorithmIdentifier = children.field(context)?;
         let subject_public_key: Asn1BitString = children.field(context)?;
         children.finish()?;

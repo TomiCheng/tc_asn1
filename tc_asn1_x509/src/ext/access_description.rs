@@ -86,7 +86,8 @@ impl DecodeInner for AccessDescription {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let access_method = fields.field(context)?;
         let access_location = fields.field(context)?;
         fields.finish()?;

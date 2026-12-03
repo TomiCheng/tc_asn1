@@ -76,7 +76,8 @@ impl DecodeContent for QcStatement {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let statement_id = fields.field(context)?;
         let statement_info = fields.field_any_opt(context)?;
         fields.finish()?;

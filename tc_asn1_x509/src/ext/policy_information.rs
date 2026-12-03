@@ -82,7 +82,8 @@ impl DecodeInner for PolicyInformation {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let oid = fields.field::<Asn1Oid>(context)?;
         let qualifiers = fields.field_opt::<Asn1SequenceOf<PolicyQualifierInfo>>(context)?;
         fields.finish()?;

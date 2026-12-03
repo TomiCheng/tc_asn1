@@ -71,7 +71,8 @@ impl DecodeContent for OtherKeyAttribute {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let key_attr_id = fields.field(context)?;
         let key_attr = fields.field_any_opt(context)?;
         fields.finish()?;

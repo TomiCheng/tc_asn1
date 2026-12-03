@@ -107,7 +107,8 @@ impl DecodeInner for DistributionPoint {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let point = fields.field_explicit_opt::<DistributionPointName>([0xA0], context)?;
         let reasons = fields.field_implicit_opt::<ReasonFlags>([0x81], context)?;
         let issuer = fields.field_implicit_opt::<GeneralNames>([0xA2], context)?;

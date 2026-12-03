@@ -75,7 +75,8 @@ impl DecodeContent for SemanticsInformation {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let semantics_identifier = fields.field_opt(context)?;
         let name_registration_authorities = fields.field_opt(context)?;
         fields.finish()?;

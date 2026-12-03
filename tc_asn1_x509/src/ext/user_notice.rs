@@ -76,7 +76,8 @@ impl DecodeInner for UserNotice {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
         let notice_ref = fields.field_opt::<NoticeReference>(context)?;
         let explicit_text = fields.field_any_opt::<DisplayText>(context)?;
         fields.finish()?;

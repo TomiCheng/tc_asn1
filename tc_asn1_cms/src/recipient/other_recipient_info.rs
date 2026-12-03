@@ -64,7 +64,8 @@ impl DecodeContent for OtherRecipientInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
         let ori_type = fields.field(context)?;
         let ori_value = fields.field(context)?;
         fields.finish()?;

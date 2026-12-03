@@ -100,7 +100,8 @@ impl DecodeInner for BasicConstraints {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context)?;
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
         let ca = children
             .field_default(Asn1Boolean::from(false), context)?
             .is_true();
