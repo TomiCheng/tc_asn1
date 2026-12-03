@@ -4,13 +4,14 @@ use std::marker::PhantomData;
 
 use crate::asn1_error::Asn1Error;
 use crate::decoding::tag_len;
-use crate::{Asn1Reader, DecodeInner, DecodingContext, Kind, tag};
+use crate::{Asn1Reader, DecodeContent, DecodeInner, DecodingContext, Kind, Tagged, tag};
 
 /// The fields of a SEQUENCE, read one after another from the reader without
 /// holding the contents in memory.
 ///
-/// `A` is the [`Asn1Reader`] itself or `&mut Asn1Reader`; `finish` gives it
-/// back once the SEQUENCE has ended.
+/// An optional field looks at the next element and, when it carries another
+/// tag, leaves it for the next field. `A` is the [`Asn1Reader`] itself or
+/// `&mut Asn1Reader`; `finish` gives it back once the SEQUENCE has ended.
 ///
 /// # Examples
 ///
@@ -18,24 +19,37 @@ use crate::{Asn1Reader, DecodeInner, DecodingContext, Kind, tag};
 /// use tc_asn1::io::Asn1SequenceReader;
 /// use tc_asn1::{Asn1Boolean, Asn1Integer, Asn1Reader, DecodingContext, DecodingOptions};
 ///
-/// // SEQUENCE { INTEGER 5, BOOLEAN TRUE }
-/// let encoding = [0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF];
+/// // SEQUENCE { INTEGER 5, [0] EXPLICIT BOOLEAN TRUE }
+/// let encoding = [0x30, 0x08, 0x02, 0x01, 0x05, 0xA0, 0x03, 0x01, 0x01, 0xFF];
 /// let mut context = DecodingContext::new_der(DecodingOptions::default());
 /// let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
 /// reader.read()?;
 ///
 /// let mut fields = Asn1SequenceReader::with_reader(&mut reader, &context)?;
 /// let number: Asn1Integer = fields.field(&mut context)?;
-/// let flag: Asn1Boolean = fields.field(&mut context)?;
+/// let flag = fields.field_explicit_opt::<Asn1Boolean>([0xA0], &mut context)?;
+/// let other = fields.field_explicit_opt::<Asn1Boolean>([0xA1], &mut context)?;
 /// fields.finish()?;
 ///
 /// assert_eq!(number, Asn1Integer::from(5));
-/// assert!(flag.is_true());
+/// assert!(flag.is_some_and(|flag| flag.is_true()));
+/// assert_eq!(other, None);
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct Asn1SequenceReader<R: Read, A: BorrowMut<Asn1Reader<R>>> {
     reader: A,
+    next: Next,
     _read: PhantomData<R>,
+}
+
+// Where the reader stands between fields
+enum Next {
+    // The next element has not been read yet
+    Unread,
+    // An element has been read and an optional field left it for the next
+    Pending,
+    // The end of the SEQUENCE has been read
+    Ended,
 }
 
 impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
@@ -69,38 +83,231 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         }
         Ok(Self {
             reader,
+            next: Next::Unread,
             _read: PhantomData,
         })
     }
 
-    /// Decodes the next field as `T`. A SEQUENCE that ends first is
-    /// `UnexpectedEof`.
+    /// A required field: the next element as a `T`. A SEQUENCE that ends
+    /// first is `UnexpectedEof`.
     pub fn field<T: DecodeInner>(&mut self, context: &mut DecodingContext) -> io::Result<T> {
-        let reader = self.reader.borrow_mut();
-        match reader.read()? {
-            Some(Kind::Begin | Kind::Primitive) => T::decode_inner_from_reader(reader, context),
-            _ => Err(io::ErrorKind::UnexpectedEof.into()),
+        let reader = self.take()?;
+        T::decode_inner_from_reader(reader, context)
+    }
+
+    /// An OPTIONAL field: read only when the next element carries `T::TAG`,
+    /// otherwise left for the next field.
+    pub fn field_opt<T: DecodeInner + Tagged>(
+        &mut self,
+        context: &mut DecodingContext,
+    ) -> io::Result<Option<T>> {
+        if self.next_is(T::TAG)? {
+            self.field(context).map(Some)
+        } else {
+            Ok(None)
         }
     }
 
+    /// A field with a DEFAULT: `default` when absent. Under DER a written
+    /// value equal to the default is `NotDer` (X.690 §11.5).
+    pub fn field_default<T: DecodeInner + Tagged + PartialEq>(
+        &mut self,
+        default: T,
+        context: &mut DecodingContext,
+    ) -> io::Result<T> {
+        let value = self.field_opt(context)?;
+        or_default(value, default, context)
+    }
+
+    /// The next element whatever its tag, `None` at the end: for a trailing
+    /// OPTIONAL CHOICE.
+    pub fn field_any_opt<T: DecodeInner>(
+        &mut self,
+        context: &mut DecodingContext,
+    ) -> io::Result<Option<T>> {
+        if self.advance()? {
+            self.field(context).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// A `[n] EXPLICIT T` field; `tag` is the wrapper's (`[0xA0]` for `[0]`),
+    /// which must hold exactly one element.
+    pub fn field_explicit<T: DecodeInner>(
+        &mut self,
+        tag: impl AsRef<[u8]>,
+        context: &mut DecodingContext,
+    ) -> io::Result<T> {
+        if !self.next_is(tag.as_ref())? {
+            return Err(self.missing());
+        }
+        let reader = self.take()?;
+        unwrap_explicit(reader, context)
+    }
+
+    /// A `[n] EXPLICIT T OPTIONAL` field: the value inside when the next
+    /// element carries `tag`, otherwise `None`, leaving the element for the
+    /// next field.
+    pub fn field_explicit_opt<T: DecodeInner>(
+        &mut self,
+        tag: impl AsRef<[u8]>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Option<T>> {
+        if self.next_is(tag.as_ref())? {
+            self.field_explicit(tag, context).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// [`field_explicit_opt`](Self::field_explicit_opt) for a field with a
+    /// DEFAULT. Under DER a written value equal to the default is `NotDer`
+    /// (X.690 §11.5).
+    pub fn field_explicit_default<T: DecodeInner + PartialEq>(
+        &mut self,
+        tag: impl AsRef<[u8]>,
+        default: T,
+        context: &mut DecodingContext,
+    ) -> io::Result<T> {
+        let value = self.field_explicit_opt(tag, context)?;
+        or_default(value, default, context)
+    }
+
+    /// A `[n] IMPLICIT T` field; `tag` replaces T's own (`[0x81]` for `[1]`
+    /// on a primitive type) and the contents are read as a `T`.
+    pub fn field_implicit<T: DecodeContent>(
+        &mut self,
+        tag: impl AsRef<[u8]>,
+        context: &mut DecodingContext,
+    ) -> io::Result<T> {
+        if !self.next_is(tag.as_ref())? {
+            return Err(self.missing());
+        }
+        let reader = self.take()?;
+        if context.is_der() && !reader.is_der_length() {
+            return Err(Asn1Error::NotDer.into());
+        }
+        T::decode_content_from_reader(reader, context)
+    }
+
+    /// A `[n] IMPLICIT T OPTIONAL` field: the contents decoded as `T` when
+    /// the next element carries `tag`, otherwise `None`, leaving the
+    /// element for the next field.
+    pub fn field_implicit_opt<T: DecodeContent>(
+        &mut self,
+        tag: impl AsRef<[u8]>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Option<T>> {
+        if self.next_is(tag.as_ref())? {
+            self.field_implicit(tag, context).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// [`field_implicit_opt`](Self::field_implicit_opt) for a field with a
+    /// DEFAULT. Under DER a written value equal to the default is `NotDer`
+    /// (X.690 §11.5).
+    pub fn field_implicit_default<T: DecodeContent + PartialEq>(
+        &mut self,
+        tag: impl AsRef<[u8]>,
+        default: T,
+        context: &mut DecodingContext,
+    ) -> io::Result<T> {
+        let value = self.field_implicit_opt(tag, context)?;
+        or_default(value, default, context)
+    }
+
     /// Reads the end of the SEQUENCE and gives back the reader, past this
-    /// value. An element after the last field is `InvalidData`.
+    /// value. An element after the last field, one an optional field left
+    /// included, is `InvalidData`.
     pub fn finish(mut self) -> io::Result<A> {
-        match self.reader.borrow_mut().read()? {
-            Some(Kind::End) => Ok(self.reader),
-            Some(_) => Err(io::Error::new(
+        if self.advance()? {
+            return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "elements left after the last field",
-            )),
-            None => Err(io::ErrorKind::UnexpectedEof.into()),
+            ));
         }
+        Ok(self.reader)
+    }
+
+    // Reads the next element unless one is pending; true when there is one
+    fn advance(&mut self) -> io::Result<bool> {
+        if let Next::Unread = self.next {
+            self.next = match self.reader.borrow_mut().read()? {
+                Some(Kind::End) => Next::Ended,
+                Some(_) => Next::Pending,
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
+            };
+        }
+        Ok(matches!(self.next, Next::Pending))
+    }
+
+    fn next_is(&mut self, tag: &[u8]) -> io::Result<bool> {
+        if !self.advance()? {
+            return Ok(false);
+        }
+        let header = self.reader.borrow().header();
+        Ok(&header[..tag_len(header)] == tag)
+    }
+
+    // The reader at the next element, which the caller then decodes
+    fn take(&mut self) -> io::Result<&mut Asn1Reader<R>> {
+        if !self.advance()? {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.next = Next::Unread;
+        Ok(self.reader.borrow_mut())
+    }
+
+    // A required tagged field that is absent: the SEQUENCE ended, or another element is there
+    fn missing(&self) -> io::Error {
+        match self.next {
+            Next::Ended => io::ErrorKind::UnexpectedEof.into(),
+            _ => Asn1Error::UnexpectedTag.into(),
+        }
+    }
+}
+
+// The one value inside the EXPLICIT wrapper the reader is at
+fn unwrap_explicit<R: Read, T: DecodeInner>(
+    reader: &mut Asn1Reader<R>,
+    context: &mut DecodingContext,
+) -> io::Result<T> {
+    if context.is_der() && !reader.is_der_length() {
+        return Err(Asn1Error::NotDer.into());
+    }
+    let value = match reader.read()? {
+        Some(Kind::Begin | Kind::Primitive) => T::decode_inner_from_reader(reader, context)?,
+        _ => return Err(io::ErrorKind::UnexpectedEof.into()),
+    };
+    match reader.read()? {
+        Some(Kind::End) => Ok(value),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "elements left after the value in an EXPLICIT tag",
+        )),
+        None => Err(io::ErrorKind::UnexpectedEof.into()),
+    }
+}
+
+fn or_default<T: PartialEq>(
+    value: Option<T>,
+    default: T,
+    context: &DecodingContext,
+) -> io::Result<T> {
+    match value {
+        Some(value) if value == default && context.is_der() => Err(Asn1Error::NotDer.into()),
+        Some(value) => Ok(value),
+        None => Ok(default),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Asn1Boolean, Asn1Integer, Decode, DecodingOptions};
+    use crate::{Asn1BitString, Asn1Boolean, Asn1Integer, Decode, DecodingOptions};
 
     fn started(encoding: &[u8]) -> Asn1Reader<&[u8]> {
         let mut reader = Asn1Reader::new(encoding, DecodingOptions::default());
@@ -224,5 +431,125 @@ mod tests {
         let mut reader = fields.finish().unwrap();
         let next = Asn1Integer::decode_from_reader(&mut reader).unwrap();
         assert_eq!(next, Asn1Integer::from(5));
+    }
+
+    #[test]
+    fn optional_fields_are_taken_by_tag_and_a_mismatch_is_left_for_the_next_field() {
+        // SEQUENCE { INTEGER 5, [1] IMPLICIT BIT STRING, [3] EXPLICIT BOOLEAN }
+        let encoding = [
+            0x30, 0x0C, 0x02, 0x01, 0x05, 0x81, 0x02, 0x00, 0xAA, 0xA3, 0x03, 0x01, 0x01, 0xFF,
+        ];
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let version = fields
+            .field_explicit_default([0xA0], Asn1Integer::from(0), &mut context)
+            .unwrap();
+        let number: Asn1Integer = fields.field(&mut context).unwrap();
+        let flag = fields.field_opt::<Asn1Boolean>(&mut context).unwrap();
+        let unique = fields
+            .field_implicit_opt::<Asn1BitString>([0x81], &mut context)
+            .unwrap();
+        let other = fields
+            .field_implicit_opt::<Asn1BitString>([0x82], &mut context)
+            .unwrap();
+        let extension = fields
+            .field_explicit_opt::<Asn1Boolean>([0xA3], &mut context)
+            .unwrap();
+        let after = fields.field_any_opt::<Asn1Integer>(&mut context).unwrap();
+        fields.finish().unwrap();
+        assert_eq!(version, Asn1Integer::from(0));
+        assert_eq!(number, Asn1Integer::from(5));
+        assert_eq!(flag, None);
+        assert_eq!(unique.unwrap().as_bytes(), [0xAA]);
+        assert_eq!(other, None);
+        assert!(extension.unwrap().is_true());
+        assert_eq!(after, None);
+    }
+
+    #[test]
+    fn an_element_no_optional_field_took_is_refused_by_finish() {
+        let encoding = [0x30, 0x03, 0x01, 0x01, 0xFF];
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        assert_eq!(fields.field_opt::<Asn1Integer>(&mut context).unwrap(), None);
+        let error = fields.finish().err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_required_tagged_field_that_is_absent_is_an_unexpected_tag_or_end() {
+        let encoding = [0x30, 0x03, 0x01, 0x01, 0xFF];
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let error = fields
+            .field_explicit::<Asn1Boolean>([0xA0], &mut context)
+            .err()
+            .unwrap();
+        assert_eq!(asn1_error(error), Asn1Error::UnexpectedTag);
+        let _: Asn1Boolean = fields.field(&mut context).unwrap();
+        let error = fields
+            .field_implicit::<Asn1BitString>([0x81], &mut context)
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn an_explicit_wrapper_holds_exactly_one_value() {
+        let empty = [0x30, 0x02, 0xA0, 0x00];
+        let mut context = ber();
+        let mut fields = Asn1SequenceReader::with_reader(started(&empty), &context).unwrap();
+        let error = fields
+            .field_explicit::<Asn1Integer>([0xA0], &mut context)
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+
+        let two = [0x30, 0x08, 0xA0, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02];
+        let mut fields = Asn1SequenceReader::with_reader(started(&two), &context).unwrap();
+        let error = fields
+            .field_explicit::<Asn1Integer>([0xA0], &mut context)
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn a_written_default_is_refused_under_der_and_taken_under_ber() {
+        let encoding = [0x30, 0x05, 0xA0, 0x03, 0x02, 0x01, 0x00];
+        let mut context = ber();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let version = fields
+            .field_explicit_default([0xA0], Asn1Integer::from(0), &mut context)
+            .unwrap();
+        assert_eq!(version, Asn1Integer::from(0));
+        fields.finish().unwrap();
+
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        let error = fields
+            .field_explicit_default([0xA0], Asn1Integer::from(0), &mut context)
+            .err()
+            .unwrap();
+        assert_eq!(asn1_error(error), Asn1Error::NotDer);
+    }
+
+    #[test]
+    fn tagged_fields_need_a_der_length_under_der() {
+        let explicit = [0x30, 0x06, 0xA0, 0x81, 0x03, 0x02, 0x01, 0x05];
+        let implicit = [0x30, 0x05, 0x81, 0x81, 0x01, 0x00, 0x00];
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::with_reader(started(&explicit), &context).unwrap();
+        let error = fields
+            .field_explicit::<Asn1Integer>([0xA0], &mut context)
+            .err()
+            .unwrap();
+        assert_eq!(asn1_error(error), Asn1Error::NotDer);
+        let mut fields = Asn1SequenceReader::with_reader(started(&implicit), &context).unwrap();
+        let error = fields
+            .field_implicit::<Asn1BitString>([0x81], &mut context)
+            .err()
+            .unwrap();
+        assert_eq!(asn1_error(error), Asn1Error::NotDer);
     }
 }

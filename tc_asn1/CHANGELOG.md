@@ -69,7 +69,11 @@ around them.
   values included.
 - `io::Asn1SequenceReader`: decodes the fields of a SEQUENCE one after
   another from the reader, checking the tag and, under DER, the length
-  form; `finish` refuses elements after the last field.
+  form; `finish` refuses elements after the last field. OPTIONAL, DEFAULT,
+  EXPLICIT and IMPLICIT fields have the same reads as `Children`
+  (`field_opt`, `field_default`, `field_any_opt`, `field_explicit*`,
+  `field_implicit*`); an optional field that finds another tag leaves the
+  element for the next field.
 - `Asn1Any::as_ref` gives the stored element as an `Asn1Ref`, and
   `From<&Asn1Ref>` keeps a borrowed element as an `Asn1Any`.
 
