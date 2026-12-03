@@ -35,8 +35,9 @@ around them.
     `encode_tagged_to_writer`.
   - `Encode`: `encoded_len` and `encode_to_writer`, with `encode` and
     `encode_to_vec` provided.
-  - `DecodeContent`: `decode_content`, with `decode_content_from_reader`
-    provided for primitive types; constructed types override it.
+  - `DecodeContent`: `decode_content_from_reader` and the `CONSTRUCTED`
+    constant saying which form the contents take, with `decode_content` on
+    a slice provided; a primitive type may override it to skip the copy.
   - `DecodeInner`: `decode_inner_from_reader`, called once `read` has given
     the value's node, with `decode_inner` provided.
   - `Decode`: `decode` and `decode_der`, plus `decode_from_reader` and

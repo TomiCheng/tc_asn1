@@ -1,10 +1,12 @@
 use super::cer_common::check_cer_primitive;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::traits::encode_tagged::default_encode_tagged_to_writer;
 use crate::{
-    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// Any Unicode text, written as UCS-4.
@@ -60,6 +62,15 @@ impl std::fmt::Display for Asn1UniversalString {
 }
 
 impl DecodeContent for Asn1UniversalString {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         let units = value.chunks_exact(4);
         if !units.remainder().is_empty() {

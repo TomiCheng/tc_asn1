@@ -1,9 +1,11 @@
 use super::integer_octets::{minimal_signed, validate_integer_octets};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// An ENUMERATED value, kept as its two's-complement content octets.
@@ -100,6 +102,15 @@ impl TryFrom<&Asn1Enumerated> for i64 {
 }
 
 impl DecodeContent for Asn1Enumerated {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         Self::from_der_bytes(value)
     }

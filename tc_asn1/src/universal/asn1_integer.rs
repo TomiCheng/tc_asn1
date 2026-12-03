@@ -2,6 +2,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 use super::integer_octets::{malformed, minimal_signed, validate_integer_octets};
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
     Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
     EncodeContent, EncodeTagged, EncodingOptions, Tagged,
@@ -278,6 +279,15 @@ impl EncodeContent for Asn1Integer {
 }
 
 impl DecodeContent for Asn1Integer {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         Self::from_der_bytes(value)
     }

@@ -1,5 +1,5 @@
 mod decode;
-mod decode_content;
+pub(crate) mod decode_content;
 pub(crate) mod decode_inner;
 mod encode;
 mod encode_content;

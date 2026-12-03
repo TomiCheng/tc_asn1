@@ -52,20 +52,7 @@ impl<T> Asn1SequenceOf<T> {
 }
 
 impl<T: DecodeInner> DecodeContent for Asn1SequenceOf<T> {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
-        let mut scope = context.enter()?;
-        let context = scope.context();
-        let mut reader = Asn1Reader::new(value, context.options().clone());
-        let mut elements = Vec::new();
-        while reader.read()?.is_some() {
-            // The elements are at the top level of this reader, which does not count them, so count here
-            if elements.len() == context.options().max_children() {
-                return Err(invalid("too many children"));
-            }
-            elements.push(T::decode_inner_from_reader(&mut reader, context)?);
-        }
-        Ok(Self::new(elements))
-    }
+    const CONSTRUCTED: bool = true;
 
     fn decode_content_from_reader<R: Read>(
         reader: &mut Asn1Reader<R>,

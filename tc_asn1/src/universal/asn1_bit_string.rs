@@ -1,10 +1,12 @@
 use super::cer_common::check_cer_primitive;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::traits::encode_tagged::default_encode_tagged_to_writer;
 use crate::{
-    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// A bit string of any length, kept as packed octets plus the count of
@@ -95,6 +97,15 @@ fn mask_unused(bytes: &mut [u8], unused_bits: u8) {
 }
 
 impl DecodeContent for Asn1BitString {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         let (unused_bits, data) = value.split_first().ok_or(Asn1Error::MalformedValue)?;
         if *unused_bits > 7 || (data.is_empty() && *unused_bits != 0) {

@@ -79,10 +79,7 @@ impl<T> Asn1SetOf<T> {
 
 // The contents are read as for SEQUENCE OF; only the tag differs
 impl<T: DecodeInner> DecodeContent for Asn1SetOf<T> {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
-        Asn1SequenceOf::<T>::decode_content(value, context)
-            .map(|list| Self::new(list.into_elements()))
-    }
+    const CONSTRUCTED: bool = true;
 
     fn decode_content_from_reader<R: Read>(
         reader: &mut Asn1Reader<R>,

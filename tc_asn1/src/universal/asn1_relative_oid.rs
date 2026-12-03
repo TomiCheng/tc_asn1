@@ -1,11 +1,13 @@
 use std::{fmt, str::FromStr};
 
 use super::base128::{push_base128, validate_base128};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// A RELATIVE-OID, kept as its content octets.
@@ -95,6 +97,15 @@ impl fmt::Display for Asn1RelativeOid {
 }
 
 impl DecodeContent for Asn1RelativeOid {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         Self::from_der_bytes(value)
     }

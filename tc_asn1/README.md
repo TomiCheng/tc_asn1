@@ -119,25 +119,32 @@ same octets without building them in memory.
 
 ### Decoding
 
-`DecodeContent` opens `Children::from_contents` and reads the fields in
-order: `get` for a required field, `get_explicit_opt` for the tagged
+`DecodeContent` reads the contents of the value the reader is on: here it
+takes the value whole as an `Asn1Any` and reads the fields in order with
+`Children`: `get` for a required field, `get_explicit_opt` for the tagged
 OPTIONAL one, which looks at the next element and leaves it alone when the
 tag is not `A0`, and `end` to reject anything left over. `DecodeInner`
-takes the value the reader is on, checks its tag and delegates its contents
-to `DecodeContent` using the same context. This two-layer shape also lets
-IMPLICIT fields reuse the contents decoder. `Decode` adds the standalone
-entry points and needs no code.
+checks the tag and, under DER, the length form, then delegates to
+`DecodeContent` with the same context. This two-layer shape also lets
+IMPLICIT fields reuse the contents decoder, and `decode_content` on a slice
+comes with it. `Decode` adds the standalone entry points and needs no code.
 
 ```rust
 use std::io::Read;
 use tc_asn1::{
-    Asn1Any, Asn1Reader, Children, Decode, DecodeContent, DecodeInner, DecodingContext,
+    Asn1Any, Asn1Error, Asn1Reader, Decode, DecodeContent, DecodeInner, DecodingContext,
     DecodingOptions,
 };
 
 impl DecodeContent for Note {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> std::io::Result<Self> {
-        let mut fields = Children::from_contents(value, context)?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> std::io::Result<Self> {
+        let element = Asn1Any::decode_inner_from_reader(reader, context)?;
+        let mut fields = element.as_ref().children(context)?;
         let text = fields.get()?;
         let priority = fields.get_explicit_opt([0xA0])?;
         fields.end()?;
@@ -150,9 +157,13 @@ impl DecodeInner for Note {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> std::io::Result<Self> {
-        let element = Asn1Any::decode_inner_from_reader(reader, context)?;
-        let element = element.as_ref().assert_tag(Self::TAG)?;
-        Self::decode_content(element.value(), context)
+        if !reader.header().starts_with(Self::TAG) {
+            return Err(Asn1Error::UnexpectedTag.into());
+        }
+        if context.is_der() && !reader.is_der_length() {
+            return Err(Asn1Error::NotDer.into());
+        }
+        Self::decode_content_from_reader(reader, context)
     }
 }
 impl Decode for Note {}

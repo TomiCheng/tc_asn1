@@ -1,6 +1,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
     Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
     EncodeContent, EncodeTagged, EncodingOptions, Tagged,
@@ -56,6 +57,15 @@ impl fmt::Display for Asn1Boolean {
 }
 
 impl DecodeContent for Asn1Boolean {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         match value {
             // BER takes any nonzero octet as TRUE; under DER TRUE is FF only (X.690 §11.1).

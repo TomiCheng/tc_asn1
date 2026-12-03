@@ -2,11 +2,13 @@ use super::{
     integer_octets::validate_integer_octets,
     real_number::{Exponent, Magnitude},
 };
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// A REAL, kept as its canonical DER contents in the base it was given.
@@ -360,6 +362,15 @@ impl TryFrom<&Asn1Real> for f64 {
 }
 
 impl DecodeContent for Asn1Real {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         let decoded = decode(value)?;
         // The DER contents are the normalized form (X.690 §11.3), which is what the value stores; any other form is not DER

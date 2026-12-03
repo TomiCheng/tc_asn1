@@ -1,11 +1,13 @@
 use std::fmt;
 
 use super::tag;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 fn valid_label(label: &str) -> bool {
@@ -73,6 +75,15 @@ macro_rules! iri {
         }
 
         impl DecodeContent for $name {
+            const CONSTRUCTED: bool = false;
+
+            fn decode_content_from_reader<R: Read>(
+                reader: &mut Asn1Reader<R>,
+                context: &mut DecodingContext,
+            ) -> io::Result<Self> {
+                Self::decode_content(&read_primitive_contents(reader)?, context)
+            }
+
             fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
                 Self::new(std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?)
             }

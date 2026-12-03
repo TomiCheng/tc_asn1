@@ -1,11 +1,13 @@
 use std::fmt;
 
 use super::date_time::{DateTime, digits, two_digits};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 const LEN: usize = 15;
@@ -187,6 +189,15 @@ impl fmt::Display for Asn1GeneralizedTime {
 }
 
 impl DecodeContent for Asn1GeneralizedTime {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         let [body @ .., b'Z'] = value else {
             return Err(Asn1Error::MalformedValue.into());
