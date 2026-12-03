@@ -64,7 +64,7 @@ enum Source<R: Read, A: BorrowMut<Asn1Reader<R>>> {
 /// let algorithm = info.read_content_encryption_algorithm(&mut context)?;
 ///
 /// // encryptedContent is OPTIONAL; when present, read it as it comes
-/// if let Some(content) = info.content_octet()? {
+/// if let Some(content) = info.encrypted_content()? {
 ///     let mut ciphertext = Vec::new();
 ///     content.read_to_end(&mut ciphertext)?;
 /// }
@@ -154,13 +154,13 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
     /// the segmented form, or a length not in the DER form, is `NotDer`. An
     /// element other than `[0]` is `InvalidData`. Variable time: branches only
     /// on the encoding structure.
-    pub fn content_octet(&mut self) -> io::Result<Option<&mut Asn1OctetReader<R, A>>> {
+    pub fn encrypted_content(&mut self) -> io::Result<Option<&mut Asn1OctetReader<R, A>>> {
         match self.step {
             Step::Algorithm => self.open_content()?,
             Step::Content | Step::NoContent => {}
             _ => {
                 return Err(misuse(
-                    "content_octet after read_content_encryption_algorithm",
+                    "encrypted_content after read_content_encryption_algorithm",
                 ));
             }
         }
@@ -328,7 +328,7 @@ mod tests {
             fields.read_content_type(context)?,
             fields.read_content_encryption_algorithm(context)?,
         );
-        if let Some(content) = fields.content_octet()? {
+        if let Some(content) = fields.encrypted_content()? {
             let mut octets = Vec::new();
             content.read_to_end(&mut octets)?;
             value = value.with_encrypted_content(Asn1OctetString::new(&octets));
@@ -356,7 +356,11 @@ mod tests {
         fields
             .write_content_encryption_algorithm(&alg("1.2.3"))
             .unwrap();
-        fields.content_octet().unwrap().write_all(&content).unwrap();
+        fields
+            .encrypted_content()
+            .unwrap()
+            .write_all(&content)
+            .unwrap();
         fields.finish().unwrap();
 
         let encoding = writer.into_inner();
@@ -380,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn every_call_of_content_octet_gives_the_same_stream() {
+    fn every_call_of_encrypted_content_gives_the_same_stream() {
         let encoding = info(Some(b"abcd"))
             .encode_to_vec(&EncodingOptions::DER)
             .unwrap();
@@ -394,10 +398,10 @@ mod tests {
             .unwrap();
 
         let mut first = [0u8; 1];
-        let content = fields.content_octet().unwrap().unwrap();
+        let content = fields.encrypted_content().unwrap().unwrap();
         content.read_exact(&mut first).unwrap();
         let mut rest = Vec::new();
-        let content = fields.content_octet().unwrap().unwrap();
+        let content = fields.encrypted_content().unwrap().unwrap();
         content.read_to_end(&mut rest).unwrap();
         assert_eq!((&first[..], &rest[..]), (&b"a"[..], &b"bcd"[..]));
         fields.finish().unwrap();
@@ -410,7 +414,7 @@ mod tests {
             .unwrap();
         encoding.extend_from_slice(&[0x02, 0x01, 0x05]);
 
-        // content_octet never called
+        // encrypted_content never called
         let mut context = der();
         let mut reader = started(&encoding);
         let mut fields = EncryptedContentInfoReader::new(&mut reader, &context);
@@ -425,7 +429,7 @@ mod tests {
             Asn1Integer::from(5)
         );
 
-        // content_octet called and read in part
+        // encrypted_content called and read in part
         let mut reader = started(&encoding);
         let mut fields = EncryptedContentInfoReader::new(&mut reader, &context);
         fields.init().unwrap();
@@ -433,7 +437,7 @@ mod tests {
         fields
             .read_content_encryption_algorithm(&mut context)
             .unwrap();
-        let content = fields.content_octet().unwrap().unwrap();
+        let content = fields.encrypted_content().unwrap().unwrap();
         content.read_exact(&mut [0u8; 10]).unwrap();
         let reader = fields.finish().unwrap();
         assert_eq!(
@@ -490,7 +494,7 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         assert_eq!(
-            kind(fields.content_octet().map(drop)),
+            kind(fields.encrypted_content().map(drop)),
             io::ErrorKind::InvalidInput
         );
         fields.read_content_type(&mut context).unwrap();

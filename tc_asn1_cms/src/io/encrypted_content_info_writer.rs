@@ -59,7 +59,7 @@ enum Sink<W: Write, A: BorrowMut<Asn1Writer<W>>> {
 ///
 /// // The ciphertext of unknown size, written as it comes
 /// let mut ciphertext: &[u8] = &[0xC3; 2500];
-/// io::copy(&mut ciphertext, info.content_octet()?)?;
+/// io::copy(&mut ciphertext, info.encrypted_content()?)?;
 ///
 /// // finish ends encryptedContent and the SEQUENCE, and gives the writer back
 /// info.finish()?;
@@ -138,13 +138,13 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> EncryptedContentInfoWriter<'r, W
     /// octets, the last one shorter, as both BER and CER allow. Not calling it
     /// leaves the field absent. Variable time: branches only on the encoding
     /// structure.
-    pub fn content_octet(&mut self) -> io::Result<&mut Asn1OctetWriter<W, A>> {
+    pub fn encrypted_content(&mut self) -> io::Result<&mut Asn1OctetWriter<W, A>> {
         match self.step {
             Step::Algorithm => self.open_content()?,
             Step::Content => {}
             _ => {
                 return Err(misuse(
-                    "content_octet after write_content_encryption_algorithm",
+                    "encrypted_content after write_content_encryption_algorithm",
                 ));
             }
         }
@@ -226,7 +226,7 @@ mod tests {
         fields.write_content_type(&ContentType::DATA.oid())?;
         fields.write_content_encryption_algorithm(&alg("1.2.3"))?;
         if let Some(content) = content {
-            fields.content_octet()?.write_all(content)?;
+            fields.encrypted_content()?.write_all(content)?;
         }
         fields.finish()?;
         Ok(writer.into_inner())
@@ -268,14 +268,14 @@ mod tests {
     }
 
     #[test]
-    fn leaving_content_octet_uncalled_leaves_the_field_absent() {
+    fn leaving_encrypted_content_uncalled_leaves_the_field_absent() {
         let encoding = written(&EncodingOptions::CER, None).unwrap();
         assert_eq!(count(&encoding, &[0xA0]), 0);
         assert_eq!(decoded(&encoding).encrypted_content(), None);
     }
 
     #[test]
-    fn every_call_of_content_octet_gives_the_same_stream() {
+    fn every_call_of_encrypted_content_gives_the_same_stream() {
         let mut writer = Asn1Writer::new(Vec::new());
         let mut fields = EncryptedContentInfoWriter::new(&mut writer, &EncodingOptions::BER);
         fields.init().unwrap();
@@ -283,8 +283,16 @@ mod tests {
         fields
             .write_content_encryption_algorithm(&alg("1.2.3"))
             .unwrap();
-        fields.content_octet().unwrap().write_all(b"ab").unwrap();
-        fields.content_octet().unwrap().write_all(b"cd").unwrap();
+        fields
+            .encrypted_content()
+            .unwrap()
+            .write_all(b"ab")
+            .unwrap();
+        fields
+            .encrypted_content()
+            .unwrap()
+            .write_all(b"cd")
+            .unwrap();
         fields.finish().unwrap();
         assert_eq!(decoded(&writer.into_inner()), info(Some(b"abcd")));
     }
@@ -330,7 +338,7 @@ mod tests {
             io::ErrorKind::InvalidInput
         );
         assert_eq!(
-            kind(fields.content_octet().map(drop)),
+            kind(fields.encrypted_content().map(drop)),
             io::ErrorKind::InvalidInput
         );
         fields.write_content_type(&oid).unwrap();
