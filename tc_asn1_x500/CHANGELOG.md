@@ -2,7 +2,7 @@
 
 All notable changes to `tc_asn1_x500` are documented in this file.
 
-## 0.3.0 - Unreleased
+## 0.3.0 - 2026-12-04
 
 ### Changed
 

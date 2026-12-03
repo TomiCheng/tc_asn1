@@ -2,7 +2,7 @@
 
 All notable changes to `tc_asn1` are documented in this file.
 
-## 0.3.0 - Unreleased
+## 0.3.0 - 2026-12-04
 
 A redesign around streaming: reading and writing go through `Asn1Reader`
 and `Asn1Writer`, and the methods on `&[u8]` and `Vec<u8>` are helpers
