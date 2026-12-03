@@ -76,6 +76,12 @@ around them.
   element for the next field. `from_contents` reads the fields under a tag
   the caller has checked, as `decode_content_from_reader` needs, and
   `peek_tag` shows the next identifier for an OPTIONAL CHOICE.
+- `extensions::Asn1ReaderDecode`, an extension trait on `Asn1Reader` for the
+  value the reader is at: `tag` returns the identifier octets;
+  `decode_contents` reads the contents once the tag is checked and
+  checks the DER length form; `decode_tagged` checks the identifier and
+  reads the contents; `decode_explicit` takes the one value inside an
+  EXPLICIT wrapper.
 - `Asn1Any::as_ref` gives the stored element as an `Asn1Ref`, and
   `From<&Asn1Ref>` keeps a borrowed element as an `Asn1Any`.
 

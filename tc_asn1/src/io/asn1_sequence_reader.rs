@@ -4,6 +4,7 @@ use std::marker::PhantomData;
 
 use crate::asn1_error::Asn1Error;
 use crate::decoding::tag_len;
+use crate::extensions::Asn1ReaderDecode;
 use crate::{Asn1Reader, DecodeContent, DecodeInner, DecodingContext, Kind, Tagged, tag};
 
 /// The fields of a SEQUENCE, read one after another from the reader without
@@ -165,7 +166,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
             return Err(self.missing());
         }
         let reader = self.take()?;
-        unwrap_explicit(reader, context)
+        reader.decode_explicit(context)
     }
 
     /// A `[n] EXPLICIT T OPTIONAL` field: the value inside when the next
@@ -300,28 +301,6 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
             Next::Ended => io::ErrorKind::UnexpectedEof.into(),
             _ => Asn1Error::UnexpectedTag.into(),
         }
-    }
-}
-
-// The one value inside the EXPLICIT wrapper the reader is at
-fn unwrap_explicit<R: Read, T: DecodeInner>(
-    reader: &mut Asn1Reader<R>,
-    context: &mut DecodingContext,
-) -> io::Result<T> {
-    if context.is_der() && !reader.is_der_length() {
-        return Err(Asn1Error::NotDer.into());
-    }
-    let value = match reader.read()? {
-        Some(Kind::Begin | Kind::Primitive) => T::decode_inner_from_reader(reader, context)?,
-        _ => return Err(io::ErrorKind::UnexpectedEof.into()),
-    };
-    match reader.read()? {
-        Some(Kind::End) => Ok(value),
-        Some(_) => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "elements left after the value in an EXPLICIT tag",
-        )),
-        None => Err(io::ErrorKind::UnexpectedEof.into()),
     }
 }
 

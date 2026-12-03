@@ -17,6 +17,9 @@ mod decoding_context;
 mod decoding_options;
 mod encoding_options;
 mod encoding_type;
+/// Extension traits that add decoding steps to the reader, brought in with
+/// `use`.
+pub mod extensions;
 /// The segmented string forms as streams: OCTET STRING and BIT STRING
 /// contents read through [`std::io::Read`] and written through
 /// [`std::io::Write`], however large.
