@@ -1,157 +1,92 @@
-//! A BIT STRING read as one stream, whether primitive or segmented.
-
+use std::borrow::BorrowMut;
 use std::io::{self, Read};
+use std::marker::PhantomData;
 
-#[cfg(doc)]
-use super::Asn1Reader;
-use super::{Asn1Length, Asn1Read, Asn1Tag};
-use crate::Asn1Error;
+use crate::asn1_error::Asn1Error;
+use crate::decoding::tag_len;
+use crate::{Asn1Length, Asn1Reader, Kind};
 
-/// Reads the octets of the bits of one BIT STRING as a single stream through
-/// `std::io::Read`, whether it is primitive or in the segmented form BER
-/// allows, with segments inside segments, as Bouncy Castle's
-/// `ConstructedBitStream` does: the identifier, length and end-of-contents
-/// octets of the segments are taken out, and so is the count of unused bits
-/// that starts each segment. [`unused_bits`](Self::unused_bits) gives the
-/// count of the last octet once the value is read to its end.
-///
-/// Every segment but the last must count no unused bits, a count is at most
-/// 7, and a segment of no octets counts none; otherwise it is
-/// [`Asn1Error::MalformedValue`], as `io::ErrorKind::InvalidData`.
-///
-/// It reads through the steps of any [`Asn1Read`], such as an
-/// [`Asn1Reader`], at the level its cursor is at; once
-/// [`read`](Read::read) gives 0, the cursor is at the level of the BIT STRING
-/// again. Reading is variable time, for public values only.
-///
-/// Available with the `std` feature.
-///
-/// ```
-/// use std::io::Read;
-///
-/// use tc_asn1::DecodingOptions;
-/// use tc_asn1::io::{Asn1BitStringReader, Asn1Reader};
-///
-/// // BIT STRING, segmented: AB CD, then E0 with 5 unused bits
-/// let encoding = [
-///     0x23, 0x80,
-///     0x03, 0x03, 0x00, 0xAB, 0xCD,
-///     0x03, 0x02, 0x05, 0xE0,
-///     0x00, 0x00,
-/// ];
-/// let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
-/// let mut bits = Asn1BitStringReader::with_reader(&mut reader)?;
-/// let mut octets = Vec::new();
-/// bits.read_to_end(&mut octets)?;
-/// assert_eq!(octets, [0xAB, 0xCD, 0xE0]);
-/// assert_eq!(bits.unused_bits(), Some(5));
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[derive(Debug)]
-pub struct Asn1BitStringReader<'a, T: Asn1Read> {
-    reader: &'a mut T,
-    // Whether the cursor is in the octets of a primitive value to read
+// 把 BIT STRING 的內容（不含未用位元數）當成一條 Read，分段也接成連續的 bytes
+// A 可以是 Asn1Reader 本身或 &mut Asn1Reader，finish 時連同未用位元數交還
+pub struct Asn1BitStringReader<R: Read, A: BorrowMut<Asn1Reader<R>>> {
+    reader: A,
+    // 游標是否在某段的內容裡
     in_octets: bool,
-    // The segmented values the cursor is inside: 0 once the value is read
+    // 還在幾層分段裡；0 表示讀完
     depth: usize,
-    // The count of unused bits of the last segment begun
+    // 最近一段的未用位元數
     unused: u8,
-    // Whether the value has been read to its end
+    // 是否已讀到結尾
     done: bool,
+    _read: PhantomData<R>,
 }
 
-impl<'a, T: Asn1Read> Asn1BitStringReader<'a, T> {
-    /// [`new`](Self::new) for a BIT STRING, `03` or `23`. Variable time, for
-    /// public values only.
-    pub fn with_reader(reader: &'a mut T) -> io::Result<Self> {
+impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1BitStringReader<R, A> {
+    // read() 回 Begin 或 Primitive 之後呼叫，標籤為 BIT STRING
+    pub fn with_reader(reader: A) -> io::Result<Self> {
         Self::new(reader, &[0x23])
     }
 
-    /// Reads the identifier and length octets of the next value of
-    /// `reader`, which must be `tag`, constructed, for a segmented value, or
-    /// `tag` without its constructed bit for a primitive one: `23` takes a
-    /// BIT STRING, `03` or `23`. For a primitive value, its count of unused
-    /// bits is read too. The segments inside are universal BIT STRINGs, `03`
-    /// or `23`, whatever `tag` is.
-    ///
-    /// A `tag` that is not constructed is `io::ErrorKind::InvalidInput`,
-    /// with nothing read. No value left is `io::ErrorKind::UnexpectedEof`;
-    /// another tag is [`Asn1Error::UnexpectedTag`] and a malformed count
-    /// [`Asn1Error::MalformedValue`], as `io::ErrorKind::InvalidData`. Other
-    /// errors are those of [`Asn1Read::read_header`] and
-    /// [`Asn1Read::read_len`]. Variable time, for public values only.
-    pub fn new(reader: &'a mut T, tag: &[u8]) -> io::Result<Self> {
-        constructed(tag)?;
-        let read = reader
-            .read_header()?
-            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        Self::with_header(reader, &read, tag)
-    }
-
-    /// [`new`](Self::new) after [`read_header`](Asn1Read::read_header) has
-    /// read the identifier octets `read`, so that a field is told apart by its
-    /// tag first: reads the length octets and goes on as `new` does. A `tag`
-    /// that is not constructed is `io::ErrorKind::InvalidInput`; a `read` that
-    /// is neither `tag` nor its primitive form is
-    /// [`Asn1Error::UnexpectedTag`], as `io::ErrorKind::InvalidData`.
-    /// Variable time, for public values only.
-    pub fn with_header(reader: &'a mut T, read: &Asn1Tag, tag: &[u8]) -> io::Result<Self> {
+    // tag 給建構形式；讀到的若是它的基本形式也接受（IMPLICIT 標籤）
+    pub fn new(mut reader: A, tag: &[u8]) -> io::Result<Self> {
         let (first, rest) = constructed(tag)?;
-        let read = read.as_bytes();
+        let header = reader.borrow_mut().header();
+        if header.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "new only after read gives Begin or Primitive",
+            ));
+        }
+        let read = &header[..tag_len(header)];
         let constructed = if read == tag {
             true
         } else if read.split_first() == Some((&(first & !0x20), rest)) {
             false
         } else {
-            return Err(invalid(Asn1Error::UnexpectedTag));
+            return Err(Asn1Error::UnexpectedTag.into());
         };
-        let length = reader.read_len()?;
         let mut bits = Self {
             reader,
             in_octets: false,
             depth: usize::from(constructed),
             unused: 0,
             done: false,
+            _read: PhantomData,
         };
         if !constructed {
-            bits.begin_segment(length)?;
+            bits.begin_segment()?;
         }
         Ok(bits)
     }
 
-    /// The count of unused bits in the last octet, once
-    /// [`read`](Read::read) has given 0; `None` before. Constant time.
+    // 讀到結尾後才有值
     pub fn unused_bits(&self) -> Option<u8> {
         self.done.then_some(self.unused)
     }
 
-    /// Reads what is left of the bits, discarding them, and gives the reader
-    /// back with its cursor at the level of the BIT STRING again, with the
-    /// count of unused bits of the last octet. Errors of the input are those
-    /// of [`read`](Read::read). Dropped without `finish` before its end, it
-    /// leaves the cursor inside the BIT STRING. Variable time, for public
-    /// values only.
-    pub fn finish(mut self) -> io::Result<(&'a mut T, u8)> {
+    // 跳過沒讀完的內容，交還 reader 與未用位元數；reader 停在這個值之後
+    pub fn finish(mut self) -> io::Result<(A, u8)> {
         let mut buffer = [0u8; 1024];
         while self.read(&mut buffer)? > 0 {}
         Ok((self.reader, self.unused))
     }
 
-    // Reads the count of unused bits that starts a segment of `length`
-    fn begin_segment(&mut self, length: Asn1Length) -> io::Result<()> {
-        // Only the last segment may count unused bits
+    // 讀一段開頭的未用位元數
+    fn begin_segment(&mut self) -> io::Result<()> {
+        // 只有最後一段可以有未用位元
         if self.unused != 0 {
-            return Err(invalid(Asn1Error::MalformedValue));
+            return Err(Asn1Error::MalformedValue.into());
         }
-        let Asn1Length::Definite(length) = length else {
-            return Err(invalid(Asn1Error::MalformedValue));
+        let reader = self.reader.borrow_mut();
+        let Some(Asn1Length::Definite(length)) = reader.length() else {
+            return Err(Asn1Error::MalformedValue.into());
         };
         let mut count = [0u8; 1];
-        if length == 0 || self.reader.read_body(&mut count)? == 0 {
-            return Err(invalid(Asn1Error::MalformedValue));
+        if length == 0 || reader.value(&mut count)? == 0 {
+            return Err(Asn1Error::MalformedValue.into());
         }
         if count[0] > 7 || (length == 1 && count[0] != 0) {
-            return Err(invalid(Asn1Error::MalformedValue));
+            return Err(Asn1Error::MalformedValue.into());
         }
         self.unused = count[0];
         self.in_octets = true;
@@ -159,19 +94,14 @@ impl<'a, T: Asn1Read> Asn1BitStringReader<'a, T> {
     }
 }
 
-/// Gives the octets of the bits, those of each segment in turn, and 0 once
-/// the value has been read to its end. A segment that is not a BIT STRING is
-/// [`Asn1Error::UnexpectedTag`], and a malformed count of unused bits
-/// [`Asn1Error::MalformedValue`], as `io::ErrorKind::InvalidData`; other
-/// errors are those of the reader. Variable time, for public values only.
-impl<T: Asn1Read> Read for Asn1BitStringReader<'_, T> {
+impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Read for Asn1BitStringReader<R, A> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() || self.done {
             return Ok(0);
         }
         loop {
             if self.in_octets {
-                let read = self.reader.read_body(buf)?;
+                let read = self.reader.borrow_mut().value(buf)?;
                 if read > 0 {
                     return Ok(read);
                 }
@@ -181,27 +111,20 @@ impl<T: Asn1Read> Read for Asn1BitStringReader<'_, T> {
                 self.done = true;
                 return Ok(0);
             }
-            match self.reader.read_header()? {
-                None => self.depth -= 1,
-                Some(tag) => {
-                    let constructed = match tag.as_bytes() {
-                        [0x03] => false,
-                        [0x23] => true,
-                        _ => return Err(invalid(Asn1Error::UnexpectedTag)),
-                    };
-                    let length = self.reader.read_len()?;
-                    if constructed {
-                        self.depth += 1;
-                    } else {
-                        self.begin_segment(length)?;
-                    }
-                }
+            let reader = self.reader.borrow_mut();
+            match reader.read()? {
+                Some(Kind::End) => self.depth -= 1,
+                Some(kind) => match (kind, reader.header().first()) {
+                    (Kind::Begin, Some(0x23)) => self.depth += 1,
+                    (Kind::Primitive, Some(0x03)) => self.begin_segment()?,
+                    _ => return Err(Asn1Error::UnexpectedTag.into()),
+                },
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
             }
         }
     }
 }
 
-// The first identifier octet of `tag` and the rest, refusing a primitive one
 fn constructed(tag: &[u8]) -> io::Result<(u8, &[u8])> {
     tag.split_first()
         .filter(|(first, _)| *first & 0x20 != 0)
@@ -214,32 +137,33 @@ fn constructed(tag: &[u8]) -> io::Result<(u8, &[u8])> {
         })
 }
 
-fn invalid(error: Asn1Error) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, error)
-}
-
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-    use alloc::vec::Vec;
-    use std::io::{self, Read, Write};
+    use std::io::Write;
 
-    use super::Asn1BitStringReader;
-    use crate::io::{Asn1BitStringWriter, Asn1Length, Asn1Read, Asn1Reader, Asn1Write, Asn1Writer};
-    use crate::{Asn1Error, Asn1Integer, DecodingOptions, EncodingOptions};
+    use super::*;
+    use crate::asn1_error::asn1_result;
+    use crate::io::Asn1BitStringWriter;
+    use crate::{
+        Asn1BitString, Asn1Integer, Asn1Writer, Decode, DecodingOptions, Encode, EncodingOptions,
+    };
 
-    // Writes `octets` with `unused` bits through a buffer of `size` octets
     fn written(octets: &[u8], unused: u8, size: usize) -> Vec<u8> {
-        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
+        let mut writer = Asn1Writer::new(Vec::new());
         let mut bits = Asn1BitStringWriter::new(&mut writer, &[0x23], vec![0u8; size]).unwrap();
         bits.write_all(octets).unwrap();
         bits.finish(unused).unwrap();
         writer.into_inner()
     }
 
-    // Reads a BIT STRING back, `chunk` octets at a time
-    fn read_back(encoding: &[u8], chunk: usize) -> io::Result<(Vec<u8>, Option<u8>)> {
+    fn started(encoding: &[u8]) -> Asn1Reader<&[u8]> {
         let mut reader = Asn1Reader::new(encoding, DecodingOptions::default());
+        reader.read().unwrap();
+        reader
+    }
+
+    fn read_back(encoding: &[u8], chunk: usize) -> io::Result<(Vec<u8>, Option<u8>)> {
+        let mut reader = started(encoding);
         let mut bits = Asn1BitStringReader::with_reader(&mut reader)?;
         let mut octets = Vec::new();
         let mut buffer = vec![0u8; chunk];
@@ -253,11 +177,14 @@ mod tests {
     }
 
     fn malformed(result: io::Result<(Vec<u8>, Option<u8>)>) {
-        let error = result.unwrap_err();
-        assert_eq!(
-            error.get_ref().and_then(|e| e.downcast_ref::<Asn1Error>()),
-            Some(&Asn1Error::MalformedValue)
-        );
+        assert!(matches!(
+            asn1_result(result),
+            Err(Asn1Error::MalformedValue)
+        ));
+    }
+
+    fn next_integer(reader: &mut Asn1Reader<&[u8]>) -> Asn1Integer {
+        Asn1Integer::decode_from_reader(reader).unwrap()
     }
 
     #[test]
@@ -297,42 +224,38 @@ mod tests {
     #[test]
     fn a_primitive_value_is_read_whole_and_the_reader_goes_on() {
         let encoding = [0x03, 0x03, 0x06, 0xFF, 0xC0, 0x02, 0x01, 0x05];
-        let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
+        let mut reader = started(&encoding);
         let mut bits = Asn1BitStringReader::with_reader(&mut reader).unwrap();
         assert_eq!(bits.unused_bits(), None);
         let mut octets = Vec::new();
         bits.read_to_end(&mut octets).unwrap();
         assert_eq!((octets, bits.unused_bits()), (vec![0xFF, 0xC0], Some(6)));
-        assert_eq!(
-            reader.read_value::<Asn1Integer>().unwrap(),
-            Some(Asn1Integer::from(5))
-        );
+        assert_eq!(next_integer(&mut reader), Asn1Integer::from(5));
     }
 
     #[test]
     fn inside_a_value_with_segments_inside_segments() {
-        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-        writer.write_header(&[0x30]).unwrap();
-        writer.write_len(Asn1Length::Indefinite).unwrap();
-        writer.write_header(&[0x23]).unwrap();
-        writer.write_len(Asn1Length::Indefinite).unwrap();
-        writer
-            .write_value(&crate::Asn1BitString::from_bytes(&[0x11]))
+        let rules = EncodingOptions::BER;
+        let mut writer = Asn1Writer::new(Vec::new());
+        writer.begin(&[0x30], Asn1Length::Indefinite).unwrap();
+        writer.begin(&[0x23], Asn1Length::Indefinite).unwrap();
+        Asn1BitString::from_bytes(&[0x11])
+            .encode_to_writer(&rules, &mut writer)
             .unwrap();
-        writer.write_header(&[0x23]).unwrap();
-        writer.write_len(Asn1Length::Indefinite).unwrap();
-        writer
-            .write_value(&crate::Asn1BitString::from_bits(&[0x22, 0x30], 12))
+        writer.begin(&[0x23], Asn1Length::Indefinite).unwrap();
+        Asn1BitString::from_bits(&[0x22, 0x30], 12)
+            .encode_to_writer(&rules, &mut writer)
             .unwrap();
-        writer.write_foot().unwrap();
-        writer.write_foot().unwrap();
-        writer.write_value(&Asn1Integer::from(9)).unwrap();
-        writer.write_foot().unwrap();
+        writer.end().unwrap();
+        writer.end().unwrap();
+        Asn1Integer::from(9)
+            .encode_to_writer(&rules, &mut writer)
+            .unwrap();
+        writer.end().unwrap();
         let encoding = writer.into_inner();
 
-        let mut reader = Asn1Reader::new(encoding.as_slice(), DecodingOptions::default());
-        reader.read_header().unwrap();
-        reader.read_len().unwrap();
+        let mut reader = started(&encoding);
+        reader.read().unwrap();
         let mut bits = Asn1BitStringReader::with_reader(&mut reader).unwrap();
         let mut octets = Vec::new();
         bits.read_to_end(&mut octets).unwrap();
@@ -340,69 +263,65 @@ mod tests {
             (octets, bits.unused_bits()),
             (vec![0x11, 0x22, 0x30], Some(4))
         );
-        assert_eq!(
-            reader.read_value::<Asn1Integer>().unwrap(),
-            Some(Asn1Integer::from(9))
-        );
-        assert!(reader.read_header().unwrap().is_none());
+        assert_eq!(next_integer(&mut reader), Asn1Integer::from(9));
+        assert_eq!(reader.read().unwrap(), Some(Kind::End));
+        assert_eq!(reader.read().unwrap(), None);
     }
 
     #[test]
     fn unused_bits_before_the_last_segment_over_7_or_without_octets_are_malformed() {
-        // A segment before the last counts unused bits
+        // 不是最後一段卻有未用位元
         malformed(read_back(
             &[
                 0x23, 0x80, 0x03, 0x02, 0x01, 0xAA, 0x03, 0x02, 0x00, 0xBB, 0x00, 0x00,
             ],
             8,
         ));
-        // A count over 7
+        // 超過 7
         malformed(read_back(&[0x03, 0x02, 0x08, 0xAA], 8));
-        // A count with no octets
+        // 有未用位元卻沒有資料
         malformed(read_back(&[0x03, 0x01, 0x03], 8));
-        // No count at all
+        // 連未用位元數都沒有
         malformed(read_back(&[0x23, 0x80, 0x03, 0x00, 0x00, 0x00], 8));
     }
 
     #[test]
-    fn the_writer_refuses_the_canonical_rules_and_a_count_it_cannot_carry() {
-        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::DER);
-        let error = Asn1BitStringWriter::with_writer(&mut writer).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-
-        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-        let bits = Asn1BitStringWriter::with_writer(&mut writer).unwrap();
-        assert_eq!(
-            bits.finish(1).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-
-        let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-        let mut bits = Asn1BitStringWriter::with_writer(&mut writer).unwrap();
-        bits.write_all(&[0xFF]).unwrap();
-        assert_eq!(
-            bits.finish(8).unwrap_err().kind(),
-            io::ErrorKind::InvalidInput
-        );
-    }
-
-    #[test]
-    fn with_header_and_finish_give_the_count_and_the_reader_back() {
-        // BIT STRING, segmented, then INTEGER 5
+    fn finish_gives_the_count_and_the_reader_back() {
+        // 分段的 BIT STRING，接著 INTEGER 5
         let encoding = [
             0x23, 0x80, 0x03, 0x02, 0x00, 0xAA, 0x03, 0x02, 0x04, 0xB0, 0x00, 0x00, 0x02, 0x01,
             0x05,
         ];
-        let mut reader = Asn1Reader::new(&encoding[..], DecodingOptions::default());
-        let tag = reader.read_header().unwrap().unwrap();
-        let mut bits = Asn1BitStringReader::with_header(&mut reader, &tag, &[0x23]).unwrap();
+        let mut reader = started(&encoding);
+        let mut bits = Asn1BitStringReader::with_reader(&mut reader).unwrap();
         let mut first = [0u8; 1];
         assert_eq!(bits.read(&mut first).unwrap(), 1);
-        let (reader, unused) = bits.finish().unwrap();
+        let (back, unused) = bits.finish().unwrap();
         assert_eq!(unused, 4);
-        assert_eq!(
-            reader.read_value::<Asn1Integer>().unwrap(),
-            Some(Asn1Integer::from(5))
-        );
+        assert_eq!(next_integer(back), Asn1Integer::from(5));
+    }
+
+    #[test]
+    fn an_owned_reader_comes_back_from_finish() {
+        let encoding = [0x03, 0x02, 0x00, 0xAA, 0x02, 0x01, 0x05];
+        let bits = Asn1BitStringReader::with_reader(started(&encoding)).unwrap();
+        let (mut reader, unused) = bits.finish().unwrap();
+        assert_eq!(unused, 0);
+        assert_eq!(next_integer(&mut reader), Asn1Integer::from(5));
+    }
+
+    #[test]
+    fn an_implicit_tag_takes_its_primitive_form_and_refuses_the_universal_one() {
+        let mut reader = started(&[0x80, 0x02, 0x00, 0xAA]);
+        let mut stream = Asn1BitStringReader::new(&mut reader, &[0xA0]).unwrap();
+        let mut octets = Vec::new();
+        stream.read_to_end(&mut octets).unwrap();
+        assert_eq!(octets, [0xAA]);
+
+        let mut reader = started(&[0x03, 0x02, 0x00, 0xAA]);
+        let error = Asn1BitStringReader::new(&mut reader, &[0xA0])
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

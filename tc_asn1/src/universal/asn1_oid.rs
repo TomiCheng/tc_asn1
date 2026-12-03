@@ -1,66 +1,35 @@
-//! X.690 §8.19 OBJECT IDENTIFIER, universal tag 6.
-//!
-//! The arcs are written as base-128 subidentifiers, seven bits per octet
-//! with the high bit set on all but the last, the first two arcs merged
-//! into one as `first * 40 + second`. There is one encoding per value, so
-//! DER adds nothing.
-
-use alloc::vec::Vec;
-use core::fmt;
-use core::str::FromStr;
+use std::fmt;
+use std::str::FromStr;
 
 use super::base128::{is_base128, push_base128, validate_base128};
+use std::io::{self, Write};
+
+use crate::asn1_error::Asn1Error;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
-/// An OBJECT IDENTIFIER, kept as its content octets.
-///
-/// Ordering and hashing are by those octets, which makes the type a map
-/// key; the order is not the numeric order of the arcs.
-///
-/// # Examples
-///
-/// ```
-/// use tc_asn1::{Asn1Error, Asn1Oid, Decode, DecodingOptions, Encode, EncodingOptions};
-///
-/// let oid: Asn1Oid = "1.2.840.113549.1.1.1".parse()?;   // rsaEncryption
-/// let der = oid.encode_to_vec(&EncodingOptions::DER)?;
-/// assert_eq!(der, [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]);
-///
-/// let (_, back) = Asn1Oid::decode(&der, &DecodingOptions::default())?;
-/// assert_eq!(back.to_string(), "1.2.840.113549.1.1.1");
-/// assert_eq!(back.arcs().collect::<Vec<_>>(), [1, 2, 840, 113549, 1, 1, 1]);
-/// # Ok::<(), Asn1Error>(())
-/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1Oid {
     bytes: Vec<u8>,
 }
 
 impl Asn1Oid {
-    /// The identifier octets, [`tag::OBJECT_IDENTIFIER`](crate::tag::OBJECT_IDENTIFIER).
     pub const TAG: &'static [u8] = super::tag::OBJECT_IDENTIFIER;
 
-    /// From content octets: empty, a subidentifier starting with `80`, an
-    /// incomplete one or one beyond `u64` is an error.
-    pub fn from_der_bytes(bytes: &[u8]) -> Result<Self, Asn1Error> {
+    pub fn from_der_bytes(bytes: &[u8]) -> io::Result<Self> {
         validate_base128(bytes)?;
         Ok(Self {
             bytes: bytes.to_vec(),
         })
     }
 
-    /// From arcs such as `[1, 2, 840, 113549, 1, 1, 1]`. At least two are
-    /// needed; the first is 0, 1 or 2, and under 0 and 1 the second is
-    /// below 40, else `MalformedValue`.
-    pub fn from_arcs(arcs: &[u64]) -> Result<Self, Asn1Error> {
+    pub fn from_arcs(arcs: &[u64]) -> io::Result<Self> {
         let [first, second, rest @ ..] = arcs else {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         };
         if *first > 2 || (*first < 2 && *second >= 40) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         let head = first
             .checked_mul(40)
@@ -75,12 +44,10 @@ impl Asn1Oid {
         Ok(Self { bytes })
     }
 
-    /// The content octets: the base-128 subidentifiers.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// The arcs, the first subidentifier split back into two.
     pub fn arcs(&self) -> Arcs<'_> {
         Arcs {
             rest: &self.bytes,
@@ -90,7 +57,6 @@ impl Asn1Oid {
     }
 }
 
-/// The iterator from [`Asn1Oid::arcs`].
 pub struct Arcs<'a> {
     rest: &'a [u8],
     pending: Option<u64>,
@@ -135,32 +101,6 @@ impl Iterator for Arcs<'_> {
     }
 }
 
-/// An OID fixed at compile time, with its dotted form and a name: the
-/// building block of constant tables such as attribute types or key
-/// purposes. Comparing one against a decoded [`Asn1Oid`] works on the DER
-/// content octets and allocates nothing.
-///
-/// # Examples
-///
-/// ```
-/// use tc_asn1::{Asn1Oid, NamedOid};
-///
-/// struct KeyPurpose;
-/// impl KeyPurpose {
-///     pub const SERVER_AUTH: NamedOid =
-///         NamedOid::new(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01], "1.3.6.1.5.5.7.3.1", "serverAuth");
-///     pub const CLIENT_AUTH: NamedOid =
-///         NamedOid::new(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02], "1.3.6.1.5.5.7.3.2", "clientAuth");
-///     pub const ALL: &[NamedOid] = &[Self::SERVER_AUTH, Self::CLIENT_AUTH];
-/// }
-///
-/// let decoded: Asn1Oid = "1.3.6.1.5.5.7.3.2".parse()?;
-/// assert_eq!(NamedOid::find(KeyPurpose::ALL, &decoded), Some(KeyPurpose::CLIENT_AUTH));
-/// assert!(KeyPurpose::CLIENT_AUTH == decoded);
-/// assert_eq!(KeyPurpose::CLIENT_AUTH.to_string(), "clientAuth");
-/// assert_eq!(KeyPurpose::SERVER_AUTH.oid().to_string(), "1.3.6.1.5.5.7.3.1");
-/// # Ok::<(), tc_asn1::Asn1Error>(())
-/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct NamedOid {
     der: &'static [u8],
@@ -169,9 +109,6 @@ pub struct NamedOid {
 }
 
 impl NamedOid {
-    /// `der` is the content octets of the OBJECT IDENTIFIER. Panics if they
-    /// are not a valid encoding, which in a `const` is a compile error.
-    /// The dotted form is not checked against them.
     pub const fn new(der: &'static [u8], dotted: &'static str, name: &'static str) -> Self {
         assert!(
             is_base128(der),
@@ -180,30 +117,24 @@ impl NamedOid {
         Self { der, dotted, name }
     }
 
-    /// The OID as an owned [`Asn1Oid`].
     pub fn oid(&self) -> Asn1Oid {
         Asn1Oid {
             bytes: self.der.to_vec(),
         }
     }
 
-    /// The DER content octets.
     pub const fn as_der(&self) -> &'static [u8] {
         self.der
     }
 
-    /// The OID in dotted form.
     pub const fn dotted(&self) -> &'static str {
         self.dotted
     }
 
-    /// The name, such as `rsaEncryption`.
     pub const fn name(&self) -> &'static str {
         self.name
     }
 
-    /// The entry of `table` with this OID, if any.
-    /// Variable time; for public values.
     pub fn find(table: &[Self], oid: &Asn1Oid) -> Option<Self> {
         table
             .iter()
@@ -211,8 +142,6 @@ impl NamedOid {
             .find(|entry| entry.der == oid.as_bytes())
     }
 
-    /// The entry of `table` with this name, ASCII case ignored.
-    /// Variable time; for public values.
     pub fn find_by_name(table: &[Self], name: &str) -> Option<Self> {
         table
             .iter()
@@ -239,14 +168,12 @@ impl From<NamedOid> for Asn1Oid {
     }
 }
 
-/// The name.
 impl fmt::Display for NamedOid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.name)
     }
 }
 
-/// The dotted form, `1.2.840.113549.1.1.1`.
 impl fmt::Display for Asn1Oid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for (index, arc) in self.arcs().enumerate() {
@@ -260,14 +187,12 @@ impl fmt::Display for Asn1Oid {
 }
 
 impl FromStr for Asn1Oid {
-    type Err = Asn1Error;
+    type Err = io::Error;
 
-    /// The dotted form; anything but decimal arcs separated by single dots
-    /// is `MalformedValue`.
-    fn from_str(s: &str) -> Result<Self, Asn1Error> {
+    fn from_str(s: &str) -> io::Result<Self> {
         let mut arcs = Vec::new();
         for part in s.split('.') {
-            // an empty part, a non-digit or a value over u64 is bad input
+            // 空段、非數字或超過 u64 都是錯誤輸入
             let arc = part.parse::<u64>().map_err(|_| Asn1Error::MalformedValue)?;
             arcs.push(arc);
         }
@@ -275,75 +200,44 @@ impl FromStr for Asn1Oid {
     }
 }
 
-impl DecodeInner for Asn1Oid {
-    fn decode_inner(
-        buff: &[u8],
-        context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
-    }
-}
-
-impl Decode for Asn1Oid {}
-impl Tagged for Asn1Oid {
-    const TAG: &'static [u8] = Self::TAG;
-}
-
 impl DecodeContent for Asn1Oid {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
+    fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         Self::from_der_bytes(value)
     }
 }
 
 impl EncodeContent for Asn1Oid {
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        self.bytes.len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(&self.bytes)
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..self.bytes.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out.copy_from_slice(&self.bytes);
-        Ok(self.bytes.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.bytes.len() as u64
     }
 }
 
 impl EncodeTagged for Asn1Oid {}
 
-impl Encode for Asn1Oid {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.encoded_len_tagged(Self::TAG, rules)
-    }
-
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
-    }
-}
-
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1Oid {
-    /// Wipes the octets and leaves `0.0`, the shortest valid OBJECT IDENTIFIER.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         crate::wipe::wipe_leaving(&mut self.bytes, &[0]);
     }
 }
 
+super::universal_type!(Asn1Oid);
+
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::asn1_error::asn1_result;
 
     use super::{Asn1Oid, NamedOid};
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn options() -> DecodingOptions {
         DecodingOptions::default()
@@ -370,13 +264,13 @@ mod tests {
     fn arcs_outside_the_first_two_rules_are_rejected() {
         for arcs in [&[][..], &[1], &[3, 1], &[0, 40], &[1, 40]] {
             assert!(matches!(
-                Asn1Oid::from_arcs(arcs),
+                asn1_result(Asn1Oid::from_arcs(arcs)),
                 Err(Asn1Error::MalformedValue)
             ));
         }
         assert!(Asn1Oid::from_arcs(&[2, 40]).is_ok());
         assert!(matches!(
-            Asn1Oid::from_arcs(&[2, u64::MAX]),
+            asn1_result(Asn1Oid::from_arcs(&[2, u64::MAX])),
             Err(Asn1Error::LengthOverflow)
         ));
     }
@@ -393,7 +287,10 @@ mod tests {
             "1. 2",
         ] {
             assert!(
-                matches!(text.parse::<Asn1Oid>(), Err(Asn1Error::MalformedValue)),
+                matches!(
+                    asn1_result(text.parse::<Asn1Oid>()),
+                    Err(Asn1Error::MalformedValue)
+                ),
                 "{text:?}"
             );
         }
@@ -411,7 +308,7 @@ mod tests {
             &[0x06, 0x02, 0x55, 0x84], // an incomplete subidentifier
         ] {
             assert!(matches!(
-                Asn1Oid::decode(wire, &options()),
+                asn1_result(Asn1Oid::decode(wire, &options())),
                 Err(Asn1Error::MalformedValue)
             ));
         }
@@ -419,11 +316,11 @@ mod tests {
         huge.extend_from_slice(&[0xFF; 9]);
         huge.push(0x7F); // ten octets: 70 bits
         assert!(matches!(
-            Asn1Oid::decode(&huge, &options()),
+            asn1_result(Asn1Oid::decode(&huge, &options())),
             Err(Asn1Error::LengthOverflow)
         ));
         assert!(matches!(
-            Asn1Oid::decode(&[0x0D, 0x01, 0x01], &options()),
+            asn1_result(Asn1Oid::decode(&[0x0D, 0x01, 0x01], &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }

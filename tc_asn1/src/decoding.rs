@@ -1,8 +1,32 @@
-//! Shared validation for decoded representations.
+use std::io::{self, Read};
 
-use crate::Asn1Error;
+use crate::Asn1Reader;
+use crate::asn1_error::Asn1Error;
+use crate::traits::decode_inner::check_der_length;
 
-/// Check the DER encoding form of known universal identifiers.
+pub(crate) fn tag_len(header: &[u8]) -> usize {
+    if header[0] & 0x1F != 0x1F {
+        return 1;
+    }
+    header[1..]
+        .iter()
+        .position(|octet| octet & 0x80 == 0)
+        .map_or(header.len(), |index| index + 2)
+}
+
+// 不知道型別時，DER 下只能查標頭：標籤不是 0、已知標籤的形式對、長度最短定長
+pub(crate) fn check_der_header<R: Read>(reader: &Asn1Reader<R>) -> io::Result<()> {
+    let header = reader.header();
+    let tag_len = tag_len(header);
+    let tag = &header[..tag_len];
+    if tag == [0x00] {
+        return Err(Asn1Error::NotDer.into());
+    }
+    check_der_tag(tag)?;
+    check_der_length(reader, tag_len)
+}
+
+// 已知的 universal 標籤在 DER 下只能用規定的基本／建構形式
 pub(crate) fn check_der_tag(identifier: &[u8]) -> Result<(), Asn1Error> {
     if identifier[0] & 0xc0 != 0 {
         return Ok(());

@@ -2,6 +2,92 @@
 
 All notable changes to `tc_asn1` are documented in this file.
 
+## 0.3.0 - Unreleased
+
+A redesign around streaming: reading and writing go through `Asn1Reader`
+and `Asn1Writer`, and the methods on `&[u8]` and `Vec<u8>` are helpers
+around them.
+
+### Changed
+
+- The standard library is required. The crate is no longer `no_std`, and
+  the `std` feature is gone.
+- Every fallible method returns `std::io::Result`. A rejected encoding is
+  `InvalidData` carrying an `Asn1Error`, which `get_ref` and `downcast_ref`
+  give back; input ending inside a value is `UnexpectedEof`; a call out of
+  order is `InvalidInput`. `Asn1Error` is `#[non_exhaustive]`.
+- `Asn1Reader` and `Asn1Writer` move from `io` to the crate root, concrete types over
+  any `std::io::Read` and `std::io::Write`, taken by value or by `&mut`.
+  - The reader goes one node at a time: `read` gives `Kind::Begin`,
+    `Kind::Primitive` or `Kind::End`, then `header`, `kind`, `class`,
+    `length`, `value` and `skip` act on that node, and `into_inner` gives
+    the input back. It holds every `DecodingOptions` limit as the input
+    arrives.
+  - The writer writes the TLV structure the caller describes: `begin` and
+    `primitive` with identifier octets and an `Asn1Length`, `value`, `end`
+    and `flush`. It takes no `EncodingOptions`; the rules belong to the
+    types that write through it.
+- The traits take the reader or the writer, and the rest of their methods
+  are provided:
+  - `EncodeContent`: `encode_content_to_writer` and `content_len`.
+  - `EncodeTagged`: `encoded_len_tagged`, `encode_tagged` and
+    `encode_tagged_to_writer`.
+  - `Encode`: `encoded_len` and `encode_to_writer`, with `encode` and
+    `encode_to_vec` provided.
+  - `DecodeContent`: `decode_content`, with `decode_content_from_reader`
+    provided for primitive types; constructed types override it.
+  - `DecodeInner`: `decode_inner_from_reader`, called once `read` has given
+    the value's node, with `decode_inner` provided.
+  - `Decode`: `decode` and `decode_der`, plus `decode_from_reader` and
+    `decode_der_from_reader`, which take the next value from a reader under
+    its options.
+- Lengths are `u64`: `content_len`, `encoded_len` and `encoded_len_tagged`.
+- `Explicit` and `Implicit` are generic over the value they wrap, as
+  `Encode` has generic methods and is no longer dyn-compatible.
+- `io` keeps only `Asn1OctetReader`, `Asn1OctetWriter`,
+  `Asn1BitStringReader` and `Asn1BitStringWriter`, which take the reader or
+  the writer by value or by `&mut`. `finish` gives back whichever they were
+  given, the bit string reader with its count of unused bits. A reader
+  starts from the node `read` has just given. The writers no longer refuse
+  DER and CER, since the writer underneath takes no rules.
+- `Children::peek` returns `io::Result<Option<Asn1Ref>>`. The OPTIONAL and
+  DEFAULT reads report an element that fails to parse instead of leaving it
+  for `end`.
+- `Asn1Ref::parse` reads through an `Asn1Reader` over the slice;
+  `decode_as` no longer checks for octets after the value, as the element
+  is exactly one value.
+
+### Added
+
+- `Kind`, the node `Asn1Reader::read` gives; `Asn1Length` moves from the
+  `io` module to the crate root.
+- `Asn1Reader::skip`: passes over the value of the current node, nested
+  values included.
+- `Asn1Any::as_ref` gives the stored element as an `Asn1Ref`, and
+  `From<&Asn1Ref>` keeps a borrowed element as an `Asn1Any`.
+
+### Removed
+
+- From the `io` module: the `Asn1Read` and `Asn1Write` traits, `Asn1Tag`,
+  and the reader and writer methods built on them: `read_header`,
+  `read_len`, `read_body`, `read_value`, `read_value_der`,
+  `read_value_with_header`, `read_object`, `write_header`, `write_len`,
+  `write_body`, `write_foot`, `write_value` and `finish`. A value is read
+  with `decode_from_reader` and written with `encode_to_writer`.
+- `with_header` on the octet and bit string readers.
+- `EncodeContent::encode_content` and `encode_content_to_vec`: contents
+  alone have no header for a writer to check.
+- The `Asn1Error` variants the reader now reports as `io::Error`:
+  `Truncated`, `TrailingData`, `NonMinimalTag`, `DepthExceeded`,
+  `ContentLengthExceeded`, `ChildrenExceeded` and `BufferTooSmall`.
+
+### Compatibility
+
+- Breaking throughout: every structure implementing the traits changes its
+  signatures, and every caller handles `io::Error`. The wire format, the
+  universal types and their rules are unchanged.
+- Requires Rust 1.85 or later.
+
 ## 0.2.1 - 2026-12-02
 
 ### Added

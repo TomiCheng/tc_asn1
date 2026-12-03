@@ -1,14 +1,9 @@
-//! Tree dump of an [`Asn1Object`] through `Display`, one element per line,
-//! two spaces of indent per level.
-
-use core::fmt;
+use std::fmt;
 
 use super::Asn1Object;
 use crate::{Asn1Class, Asn1Integer};
 
 impl fmt::Display for Asn1Object {
-    /// Writes the whole tree; public data only.
-    /// Variable time: branches only on the encoding structure.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         dump(self, 0, f)
     }
@@ -50,7 +45,6 @@ fn integer(value: &Asn1Integer, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     }
 }
 
-/// The tag number, or `None` when it does not fit in `u64`.
 fn tag_number(tag: &[u8]) -> Option<u64> {
     let first = *tag.first()?;
     if first & 0x1F != 0x1F {
@@ -60,14 +54,12 @@ fn tag_number(tag: &[u8]) -> Option<u64> {
     for byte in &tag[1..] {
         number = number.checked_shl(7)?.checked_add(u64::from(byte & 0x7F))?;
         if number >> 57 != 0 && byte & 0x80 != 0 {
-            return None; // the next group would overflow
+            return None; // 下一組會溢位
         }
     }
     Some(number)
 }
 
-/// `SEQUENCE`, `SET`, or `[CLASS number]` for everything else; an oversized
-/// number is shown as `tag=` plus the identifier octets.
 fn identifier(tag: &[u8], f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match tag {
         [0x30] => return f.write_str("SEQUENCE"),
@@ -145,20 +137,14 @@ fn dump(obj: &Asn1Object, level: usize, f: &mut fmt::Formatter<'_>) -> fmt::Resu
         OidIri(value) => writeln!(f, "OID-IRI {}", value.as_str()),
         RelativeOidIri(value) => writeln!(f, "RELATIVE-OID-IRI {}", value.as_str()),
         SequenceOf(value) => {
-            f.write_str(
-                "SEQUENCE
-",
-            )?;
+            f.write_str("SEQUENCE\n")?;
             for child in value.elements() {
                 dump(child, level + 1, f)?;
             }
             Ok(())
         }
         SetOf(value) => {
-            f.write_str(
-                "SET
-",
-            )?;
+            f.write_str("SET\n")?;
             for child in value.members() {
                 dump(child, level + 1, f)?;
             }
@@ -173,12 +159,11 @@ fn dump(obj: &Asn1Object, level: usize, f: &mut fmt::Formatter<'_>) -> fmt::Resu
             Ok(())
         }
         Unknown(value) => {
-            let element = value.as_ref();
-            identifier(element.tag(), f)?;
-            if element.is_constructed() {
+            identifier(value.tag(), f)?;
+            if value.is_constructed() {
                 f.write_str(" constructed")?;
             }
-            bytes_line(element.value(), f)
+            bytes_line(value.value(), f)
         }
     }
 }

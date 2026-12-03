@@ -1,11 +1,11 @@
-use crate::Asn1Error;
+use std::io;
 
-pub(crate) fn validate_integer_octets(bytes: &[u8]) -> Result<(), Asn1Error> {
+pub(crate) fn validate_integer_octets(bytes: &[u8]) -> io::Result<()> {
     match bytes {
-        [] => Err(Asn1Error::MalformedValue),
+        [] => Err(malformed()),
         // 多餘的符號位元組（X.690 8.3.2），BER 也禁止。
-        [0x00, next, ..] if next & 0x80 == 0 => Err(Asn1Error::MalformedValue),
-        [0xFF, next, ..] if next & 0x80 != 0 => Err(Asn1Error::MalformedValue),
+        [0x00, next, ..] if next & 0x80 == 0 => Err(malformed()),
+        [0xFF, next, ..] if next & 0x80 != 0 => Err(malformed()),
         _ => Ok(()),
     }
 }
@@ -20,4 +20,8 @@ pub(crate) fn minimal_signed(mut bytes: &[u8]) -> &[u8] {
         bytes = &bytes[1..];
     }
     bytes
+}
+
+pub(crate) fn malformed() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "malformed INTEGER")
 }

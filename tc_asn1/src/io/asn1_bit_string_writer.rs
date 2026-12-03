@@ -1,103 +1,35 @@
-//! A BIT STRING written in segments as its contents arrive.
-
-use alloc::vec;
-use alloc::vec::Vec;
+use std::borrow::BorrowMut;
 use std::io::{self, Write};
+use std::marker::PhantomData;
 
-#[cfg(doc)]
-use super::Asn1Writer;
-use super::{Asn1Length, Asn1Write};
+use crate::{Asn1Length, Asn1Writer};
 
-/// Writes one BIT STRING whose size is not known in advance, in the
-/// segmented form BER allows: [`new`](Self::new) writes the identifier
-/// octets and an indefinite length, the octets of the bits taken through
-/// `std::io::Write` are cut into segments the size of the buffer `B`, each a
-/// primitive BIT STRING whose first contents octet is its count of unused
-/// bits, and [`finish`](Self::finish) writes the last segment with the count
-/// of unused bits in its last octet and the end-of-contents octets `00 00`.
-///
-/// Every segment but the last counts no unused bits, as BER requires. A full
-/// buffer is written only once more octets come, so the last segment is
-/// never empty when there are octets, and carries the count `finish` is
-/// given. The buffer is anything that gives `&mut [u8]`: a `Vec<u8>` it owns,
-/// the default, made by [`with_writer`](Self::with_writer) and
-/// [`with_tag`](Self::with_tag), or a buffer the caller lends to
-/// [`new`](Self::new).
-///
-/// It writes to any [`Asn1Write`], such as an [`Asn1Writer`], at the level
-/// its cursor is at. DER and CER are refused: DER needs the length first, and
-/// CER makes contents of 1000 octets or fewer primitive, which a stream
-/// cannot know in advance. A value left without [`finish`](Self::finish)
-/// stays open, the cursor inside it. Writing is variable time, for public
-/// values only.
-///
-/// Available with the `std` feature.
-///
-/// ```
-/// use std::io::Write;
-///
-/// use tc_asn1::EncodingOptions;
-/// use tc_asn1::io::{Asn1BitStringWriter, Asn1Writer};
-///
-/// let mut writer = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-/// let mut buffer = [0u8; 2];
-/// let mut bits = Asn1BitStringWriter::new(&mut writer, &[0x23], &mut buffer)?;
-/// bits.write_all(&[0xAB, 0xCD, 0xE0])?;
-/// bits.finish(5)?; // the last octet holds 3 bits
-///
-/// assert_eq!(
-///     writer.into_inner(),
-///     [
-///         0x23, 0x80, // BIT STRING, segmented
-///         0x03, 0x03, 0x00, 0xAB, 0xCD, // no unused bits
-///         0x03, 0x02, 0x05, 0xE0, // the last segment: 5 unused bits
-///         0x00, 0x00,
-///     ]
-/// );
-/// # Ok::<(), std::io::Error>(())
-/// ```
-#[derive(Debug)]
-pub struct Asn1BitStringWriter<'a, T: Asn1Write, B: AsMut<[u8]> = Vec<u8>> {
-    writer: &'a mut T,
+// 用 Write 寫出分段的 BIT STRING：外層不定長的建構形式，每段是 03，
+// 未用位元數在 finish 時寫進最後一段
+// A 可以是 Asn1Writer 本身或 &mut Asn1Writer，finish 時交還
+pub struct Asn1BitStringWriter<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]> = Vec<u8>> {
+    // finish 時取出；Drop 要清緩衝區，所以不能直接搬出欄位
+    writer: Option<A>,
     buffer: B,
-    // The octets at the start of `buffer` not yet written
+    // 緩衝區開頭還沒寫出的 bytes 數
     filled: usize,
+    _write: PhantomData<W>,
 }
 
-impl<'a, T: Asn1Write> Asn1BitStringWriter<'a, T> {
-    /// The size of the buffer [`with_writer`](Self::with_writer) and
-    /// [`with_tag`](Self::with_tag) allocate, 1000 octets.
+impl<W: Write, A: BorrowMut<Asn1Writer<W>>> Asn1BitStringWriter<W, A> {
     pub const DEFAULT_BUFFER_SIZE: usize = 1000;
 
-    /// [`new`](Self::new) for a BIT STRING, `23`, with a buffer of
-    /// [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets it
-    /// allocates. Variable time, for public values only.
-    pub fn with_writer(writer: &'a mut T) -> io::Result<Self> {
+    pub fn with_writer(writer: A) -> io::Result<Self> {
         Self::with_tag(writer, &[0x23])
     }
 
-    /// [`new`](Self::new) under the constructed identifier octets `tag`, with
-    /// a buffer of [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets
-    /// it allocates. Variable time, for public values only.
-    pub fn with_tag(writer: &'a mut T, tag: &[u8]) -> io::Result<Self> {
+    pub fn with_tag(writer: A, tag: &[u8]) -> io::Result<Self> {
         Self::new(writer, tag, vec![0u8; Self::DEFAULT_BUFFER_SIZE])
     }
 }
 
-impl<'a, T: Asn1Write, B: AsMut<[u8]>> Asn1BitStringWriter<'a, T, B> {
-    /// Writes the constructed identifier octets `tag` and an indefinite
-    /// length as the next value of `writer`: `23` for a BIT STRING, or a
-    /// context tag such as `A1` for an IMPLICIT one. Segments of up to the
-    /// size of `buffer` follow, universal BIT STRINGs whatever `tag` is.
-    ///
-    /// Under DER or CER, with a `tag` that is not constructed, or with an
-    /// empty `buffer`, it is `io::ErrorKind::InvalidInput` and nothing is
-    /// written; other refusals are those of [`Asn1Write::write_header`] and
-    /// [`Asn1Write::write_len`]. Variable time, for public values only.
-    pub fn new(writer: &'a mut T, tag: &[u8], mut buffer: B) -> io::Result<Self> {
-        if writer.options().is_canonical() {
-            return Err(refused("a segmented BIT STRING under DER or CER"));
-        }
+impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Asn1BitStringWriter<W, A, B> {
+    pub fn new(mut writer: A, tag: &[u8], mut buffer: B) -> io::Result<Self> {
         if tag.first().is_none_or(|first| first & 0x20 == 0) {
             return Err(refused(
                 "identifier octets not constructed for a segmented BIT STRING",
@@ -106,58 +38,57 @@ impl<'a, T: Asn1Write, B: AsMut<[u8]>> Asn1BitStringWriter<'a, T, B> {
         if buffer.as_mut().is_empty() {
             return Err(refused("segments of no octets"));
         }
-        writer.write_header(tag)?;
-        writer.write_len(Asn1Length::Indefinite)?;
+        writer.borrow_mut().begin(tag, Asn1Length::Indefinite)?;
         Ok(Self {
-            writer,
+            writer: Some(writer),
             buffer,
             filled: 0,
+            _write: PhantomData,
         })
     }
 
-    /// Writes the octets still held as the last segment, with `unused` bits
-    /// of its last octet unused, and the end-of-contents octets `00 00`,
-    /// closing the BIT STRING. A count over 7, or a count other than 0 with
-    /// no octets at all, is `io::ErrorKind::InvalidInput` with nothing
-    /// written. Other refusals as [`Asn1Write::write_body`] and
-    /// [`Asn1Write::write_foot`]. The octets are copied without branching on
-    /// them; the rest is variable time, for public values only.
-    pub fn finish(mut self, unused: u8) -> io::Result<()> {
+    // 寫出最後一段（帶未用位元數）與結尾，交還 writer
+    pub fn finish(mut self, unused: u8) -> io::Result<A> {
         if unused > 7 || (self.filled == 0 && unused != 0) {
             return Err(refused("a count of unused bits over 7, or with no octets"));
         }
+        let mut writer = self.writer.take().expect("present until finish");
+        let out = writer.borrow_mut();
         if self.filled > 0 {
-            write_segment(self.writer, unused, &self.buffer.as_mut()[..self.filled])?;
+            write_segment(out, unused, &self.buffer.as_mut()[..self.filled])?;
         }
-        self.writer.write_foot()
+        out.end()?;
+        Ok(writer)
+    }
+
+    fn out(&mut self) -> &mut Asn1Writer<W> {
+        self.writer
+            .as_mut()
+            .expect("present until finish")
+            .borrow_mut()
     }
 }
 
-/// Takes the octets of the bits into the contents, writing a full buffer as
-/// a segment with no unused bits once more octets come, and takes them all or
-/// fails. Refusals as [`Asn1Write::write_body`]. `flush` flushes the writer
-/// underneath without writing the octets held. The octets are copied without
-/// branching on them; the rest is variable time, for public values only.
-impl<T: Asn1Write, B: AsMut<[u8]>> Write for Asn1BitStringWriter<'_, T, B> {
+impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Write for Asn1BitStringWriter<W, A, B> {
     fn write(&mut self, octets: &[u8]) -> io::Result<usize> {
-        let buffer = self.buffer.as_mut();
-        let size = buffer.len();
+        let size = self.buffer.as_mut().len();
         let mut rest = octets;
         while !rest.is_empty() {
             if self.filled == size {
-                write_segment(self.writer, 0, buffer)?;
+                let writer = self.writer.as_mut().expect("present until finish");
+                write_segment(writer.borrow_mut(), 0, self.buffer.as_mut())?;
                 self.filled = 0;
             }
-            // More than a buffer left: a segment straight from the octets, so
-            // that some are left over for the last segment
+            // 剩下超過一個緩衝區時直接寫一段，保證最後一段一定有資料可帶未用位元數
             if self.filled == 0 && rest.len() > size {
                 let (segment, after) = rest.split_at(size);
-                write_segment(self.writer, 0, segment)?;
+                write_segment(self.out(), 0, segment)?;
                 rest = after;
                 continue;
             }
             let taken = rest.len().min(size - self.filled);
-            buffer[self.filled..self.filled + taken].copy_from_slice(&rest[..taken]);
+            let filled = self.filled;
+            self.buffer.as_mut()[filled..filled + taken].copy_from_slice(&rest[..taken]);
             self.filled += taken;
             rest = &rest[taken..];
         }
@@ -165,28 +96,88 @@ impl<T: Asn1Write, B: AsMut<[u8]>> Write for Asn1BitStringWriter<'_, T, B> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.writer.flush()
+        self.out().flush()
     }
 }
 
-/// Wipes the buffer, owned or lent, which held the contents a segment at a
-/// time, so they do not stay in it. With the `zeroize` feature. Constant time
-/// in the octets: it wipes the whole buffer.
 #[cfg(feature = "zeroize")]
-impl<T: Asn1Write, B: AsMut<[u8]>> Drop for Asn1BitStringWriter<'_, T, B> {
+impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Drop for Asn1BitStringWriter<W, A, B> {
     fn drop(&mut self) {
         tc_zeroize::Zeroize::zeroize(self.buffer.as_mut());
     }
 }
 
-// One primitive BIT STRING in the body of the segmented one
-fn write_segment<T: Asn1Write>(writer: &mut T, unused: u8, octets: &[u8]) -> io::Result<()> {
-    writer.write_header(&[0x03])?;
-    writer.write_len(Asn1Length::Definite(octets.len() + 1))?;
-    writer.write_body(&[unused])?;
-    writer.write_body(octets)
+fn write_segment<W: Write>(
+    writer: &mut Asn1Writer<W>,
+    unused: u8,
+    octets: &[u8],
+) -> io::Result<()> {
+    writer.primitive(&[0x03], Asn1Length::Definite(octets.len() as u64 + 1))?;
+    writer.value(&[unused])?;
+    writer.value(octets)
 }
 
 fn refused(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_count_it_cannot_carry_is_refused() {
+        let mut writer = Asn1Writer::new(Vec::new());
+        let bits = Asn1BitStringWriter::with_writer(&mut writer).unwrap();
+        assert_eq!(
+            bits.finish(1).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+
+        let mut writer = Asn1Writer::new(Vec::new());
+        let mut bits = Asn1BitStringWriter::with_writer(&mut writer).unwrap();
+        bits.write_all(&[0xFF]).unwrap();
+        assert_eq!(
+            bits.finish(8).err().unwrap().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn a_primitive_tag_and_an_empty_buffer_are_refused_with_nothing_written() {
+        let refused = |tag: &[u8], buffer: &mut [u8]| {
+            let mut writer = Asn1Writer::new(Vec::new());
+            let error = Asn1BitStringWriter::new(&mut writer, tag, buffer)
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(writer.into_inner().is_empty());
+        };
+        refused(&[0x03], &mut [0u8; 16]);
+        refused(&[0x23], &mut []);
+    }
+
+    #[test]
+    fn an_owned_writer_comes_back_from_finish() {
+        let mut bits = Asn1BitStringWriter::with_tag(Asn1Writer::new(Vec::new()), &[0xA1]).unwrap();
+        bits.write_all(&[0xF0]).unwrap();
+        let writer = bits.finish(4).unwrap();
+        assert_eq!(
+            writer.into_inner(),
+            [0xA1, 0x80, 0x03, 0x02, 0x04, 0xF0, 0x00, 0x00]
+        );
+    }
+
+    #[cfg(feature = "zeroize")]
+    #[test]
+    fn a_buffer_lent_is_wiped_on_drop() {
+        let mut writer = Asn1Writer::new(Vec::new());
+        let mut buffer = [0u8; 8];
+        {
+            let mut bits = Asn1BitStringWriter::new(&mut writer, &[0x23], &mut buffer).unwrap();
+            bits.write_all(b"secret").unwrap();
+            bits.finish(0).unwrap();
+        }
+        assert_eq!(buffer, [0u8; 8]);
+    }
 }

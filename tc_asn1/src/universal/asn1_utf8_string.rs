@@ -1,58 +1,26 @@
-//! X.680 §41 `UTF8String`, universal tag 12.
-//!
-//! The UTF-8 octets of any Unicode text, the general-purpose string type
-//! of every modern profile: RFC 5280 requires it for a DirectoryString
-//! whose text is not printable. A Rust `str` is already valid UTF-8, so
-//! building never fails; decoding rejects invalid UTF-8. The constructed
-//! form BER allows and CER requires over 1000 octets is
-//! [`Asn1Constructed`](crate::Asn1Constructed) with tag `0x2C`.
+use super::cer_common::check_cer_primitive;
+use std::io::{self, Write};
 
-use alloc::string::String;
-
-use super::cer_common::too_long_for_cer;
-use crate::traits::encode::default_encode;
+use crate::asn1_error::Asn1Error;
+use crate::traits::encode_tagged::default_encode_tagged_to_writer;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
-/// Any Unicode text, written as UTF-8.
-///
-/// # Examples
-///
-/// ```
-/// use tc_asn1::{Asn1Error, Asn1Utf8String, Decode, DecodingOptions, Encode, EncodingOptions};
-///
-/// let text = Asn1Utf8String::new("caf\u{e9}");
-/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
-/// assert_eq!(der, [0x0C, 0x05, b'c', b'a', b'f', 0xC3, 0xA9]);
-/// let (_, back) = Asn1Utf8String::decode(&der, &DecodingOptions::default())?;
-/// assert_eq!(back.as_str(), "caf\u{e9}");
-///
-/// // Octets that are not UTF-8 are rejected.
-/// assert!(matches!(
-///     Asn1Utf8String::decode(&[0x0C, 0x01, 0xFF], &DecodingOptions::default()),
-///     Err(Asn1Error::MalformedValue)
-/// ));
-/// # Ok::<(), Asn1Error>(())
-/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1Utf8String {
     text: String,
 }
 
 impl Asn1Utf8String {
-    /// The identifier octets, [`tag::UTF8_STRING`](crate::tag::UTF8_STRING).
     pub const TAG: &'static [u8] = super::tag::UTF8_STRING;
 
-    /// Copies the text.
     pub fn new(text: &str) -> Self {
         Self {
             text: String::from(text),
         }
     }
 
-    /// The text.
     pub fn as_str(&self) -> &str {
         &self.text
     }
@@ -64,94 +32,61 @@ impl From<String> for Asn1Utf8String {
     }
 }
 
-impl core::fmt::Display for Asn1Utf8String {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl std::fmt::Display for Asn1Utf8String {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.text)
     }
 }
 
-impl DecodeInner for Asn1Utf8String {
-    fn decode_inner(
-        buff: &[u8],
-        context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        // Only the primitive form; the constructed form is Asn1Constructed with tag 0x2C.
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
-    }
-}
-
-impl Decode for Asn1Utf8String {}
-impl Tagged for Asn1Utf8String {
-    const TAG: &'static [u8] = Self::TAG;
-}
-
 impl DecodeContent for Asn1Utf8String {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
-        let text = core::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
+    fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
+        let text = std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
         Ok(Self::new(text))
     }
 }
 
 impl EncodeContent for Asn1Utf8String {
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        self.text.len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(self.text.as_bytes())
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..self.text.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out.copy_from_slice(self.text.as_bytes());
-        Ok(self.text.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.text.len() as u64
     }
 }
 
 impl EncodeTagged for Asn1Utf8String {
-    fn encode_tagged(
+    fn encode_tagged_to_writer<W: Write>(
         &self,
         tag: &[u8],
         rules: &EncodingOptions,
-        out: &mut [u8],
-    ) -> Result<usize, Asn1Error> {
-        if too_long_for_cer(self.text.len(), rules) {
-            return Err(Asn1Error::PrimitiveTooLong);
-        }
-        default_encode(self, tag, rules, out)
-    }
-}
-
-impl Encode for Asn1Utf8String {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.encoded_len_tagged(Self::TAG, rules)
-    }
-
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        check_cer_primitive(self.text.len(), rules)?;
+        default_encode_tagged_to_writer(self, tag, rules, out)
     }
 }
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1Utf8String {
-    /// Wipes the text and leaves the string empty.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         crate::wipe::wipe_string(&mut self.text);
     }
 }
 
+super::universal_type!(Asn1Utf8String);
+
 #[cfg(test)]
 mod tests {
-    use alloc::string::{String, ToString};
+    use crate::asn1_error::asn1_result;
 
     use super::Asn1Utf8String;
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn options() -> DecodingOptions {
         DecodingOptions::default()
@@ -186,16 +121,19 @@ mod tests {
             &[0x0C, 0x01, 0x80],
         ] {
             assert!(matches!(
-                Asn1Utf8String::decode(wire, &options()),
+                asn1_result(Asn1Utf8String::decode(wire, &options())),
                 Err(Asn1Error::MalformedValue)
             ));
         }
         assert!(matches!(
-            Asn1Utf8String::decode(&[0x2C, 0x02, 0x0C, 0x00], &options()),
+            asn1_result(Asn1Utf8String::decode(
+                &[0x2C, 0x02, 0x0C, 0x00],
+                &options()
+            )),
             Err(Asn1Error::UnexpectedTag)
         ));
         assert!(matches!(
-            Asn1Utf8String::decode(&[0x13, 0x01, b'a'], &options()),
+            asn1_result(Asn1Utf8String::decode(&[0x13, 0x01, b'a'], &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }
@@ -207,7 +145,7 @@ mod tests {
         assert!(just_fits.encode_to_vec(&cer).is_ok());
         let too_long = Asn1Utf8String::new(&"\u{53f0}".repeat(334)); // 1002 octets
         assert!(matches!(
-            too_long.encode_to_vec(&cer),
+            asn1_result(too_long.encode_to_vec(&cer)),
             Err(Asn1Error::PrimitiveTooLong)
         ));
     }
