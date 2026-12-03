@@ -1,10 +1,6 @@
-//! The minimal integer operations REAL normalization needs; no public arithmetic API.
+use crate::asn1_error::Asn1Error;
+use std::cmp::Ordering;
 
-use crate::Asn1Error;
-use alloc::{string::String, vec, vec::Vec};
-use core::cmp::Ordering;
-
-/// Little-endian base-256 magnitude; zero is the empty vector.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Magnitude(pub(super) Vec<u8>);
 impl Magnitude {

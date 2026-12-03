@@ -2,6 +2,22 @@
 
 All notable changes to `tc_asn1_x500` are documented in this file.
 
+## 0.3.0 - Unreleased
+
+### Changed
+
+- Requires `tc_asn1` 0.3, and with it the standard library: the crate is no
+  longer `no_std`.
+- Every fallible method returns `std::io::Result`, as in `tc_asn1` 0.3; a
+  rejected value is `InvalidData` carrying an `Asn1Error`. `Name`'s `FromStr`
+  error is `std::io::Error`.
+- The types implement the reader- and writer-based traits of `tc_asn1` 0.3,
+  so they decode from an `Asn1Reader` and encode to an `Asn1Writer` field by
+  field, and lengths are `u64`.
+- `AttributeValue` and `DirectoryString` implement only `Encode`: as
+  CHOICEs they take no IMPLICIT tag, so `EncodeContent` and `EncodeTagged`
+  are gone.
+
 ## 0.2.0 - 2026-12-01
 
 ### Changed

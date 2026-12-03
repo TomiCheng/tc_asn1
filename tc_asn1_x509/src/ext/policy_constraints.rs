@@ -9,12 +9,13 @@
 //!
 //! Both fields are IMPLICIT. At least one must be present.
 //! Criticality and path processing are left to the validator.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Implicit, Tagged, tag,
+    Asn1Error, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Implicit, Tagged, tag,
 };
 
 /// Non-negative policy skip counts; either or both may be specified.
@@ -26,7 +27,7 @@ use tc_asn1::{
 ///
 /// let constraints = PolicyConstraints::new(Some(0.into()), None)?;
 /// assert!(constraints.require_explicit_policy().is_some());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PolicyConstraints {
@@ -39,7 +40,7 @@ impl PolicyConstraints {
     pub fn new(
         require_explicit_policy: Option<Asn1Integer>,
         inhibit_policy_mapping: Option<Asn1Integer>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if (require_explicit_policy.is_none() && inhibit_policy_mapping.is_none())
             || require_explicit_policy
                 .as_ref()
@@ -48,7 +49,7 @@ impl PolicyConstraints {
                 .as_ref()
                 .is_some_and(Asn1Integer::is_negative)
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             require_explicit_policy,
@@ -83,21 +84,21 @@ impl fmt::Display for PolicyConstraints {
 }
 
 impl DecodeInner for PolicyConstraints {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let explicit = fields.get_implicit_opt::<Asn1Integer>([0x80])?;
-        let mapping = fields.get_implicit_opt::<Asn1Integer>([0x81])?;
-        fields.end()?;
-        Ok((element.total_len(), Self::new(explicit, mapping)?))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let explicit = fields.field_implicit_opt::<Asn1Integer>([0x80], context)?;
+        let mapping = fields.field_implicit_opt::<Asn1Integer>([0x81], context)?;
+        fields.finish()?;
+        Self::new(explicit, mapping)
     }
 }
 
 impl EncodeContent for PolicyConstraints {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.require_explicit_policy
             .as_ref()
             .map_or(0, |v| Implicit::new(&[0x80], v).encoded_len(rules))
@@ -107,15 +108,18 @@ impl EncodeContent for PolicyConstraints {
                 .map_or(0, |v| Implicit::new(&[0x81], v).encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(v) = &self.require_explicit_policy {
-            at += Implicit::new(&[0x80], v).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x80], v).encode_to_writer(rules, out)?;
         }
         if let Some(v) = &self.inhibit_policy_mapping {
-            at += Implicit::new(&[0x81], v).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x81], v).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -128,17 +132,24 @@ impl Tagged for PolicyConstraints {
 impl EncodeTagged for PolicyConstraints {}
 
 impl Encode for PolicyConstraints {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::PolicyConstraints;
@@ -166,42 +177,51 @@ mod tests {
     #[test]
     fn empty_negative_repeated_and_out_of_order_constraints_are_rejected() {
         assert!(matches!(
-            PolicyConstraints::decode(b"\x30\x00", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(PolicyConstraints::decode(
+                b"\x30\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            PolicyConstraints::decode(b"\x30\x03\x80\x01\xff", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(PolicyConstraints::decode(
+                b"\x30\x03\x80\x01\xff",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            PolicyConstraints::decode(
+            failure(PolicyConstraints::decode(
                 b"\x30\x06\x81\x01\x00\x80\x01\x01",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::TrailingData)
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         assert!(matches!(
-            PolicyConstraints::decode(
+            failure(PolicyConstraints::decode(
                 b"\x30\x06\x80\x01\x00\x80\x01\x01",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::TrailingData)
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         assert!(matches!(
-            PolicyConstraints::decode(b"\x31\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(PolicyConstraints::decode(
+                b"\x31\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
     #[test]
     fn constraints_require_at_least_one_non_negative_skip_count() {
         assert!(matches!(
-            PolicyConstraints::new(None, None),
-            Err(Asn1Error::MalformedValue)
+            failure(PolicyConstraints::new(None, None)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            PolicyConstraints::new(None, Some((-1).into())),
-            Err(Asn1Error::MalformedValue)
+            failure(PolicyConstraints::new(None, Some((-1).into()))),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 }

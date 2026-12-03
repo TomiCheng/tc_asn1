@@ -10,7 +10,8 @@ X.509 and PKIX structures, after Bouncy Castle's `Asn1.X509`: certificates,
 CRLs, attribute certificates, their extensions, and the names and algorithm
 identifiers they share.
 
-The crate is `no_std` + `alloc` and built on `tc_asn1` and `tc_asn1_x500`.
+The crate is built on `tc_asn1` and `tc_asn1_x500` and, like them, requires
+the standard library.
 Every type decodes from BER, CER or DER, encodes under any of the three, and
 checks only what its structure requires. A decoded certificate, CRL or
 attribute certificate keeps its signed octets as received, so a signature
@@ -25,7 +26,7 @@ use tc_asn1_x509::cert::Certificate;
 let (_, certificate) = Certificate::decode(der, &DecodingOptions::default())?;
 println!("{} issued by {}", certificate.subject(), certificate.issuer());
 let signed = certificate.tbs_raw();   // the octets the signature covers
-# Ok::<(), tc_asn1::Asn1Error>(())
+# Ok::<(), std::io::Error>(())
 ```
 
 ## Types

@@ -10,12 +10,13 @@
 //! represents the extension value only. Applying the permitted and excluded
 //! name spaces while validating a certification path belongs to the
 //! validator.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
-    EncodingOptions, Implicit, Tagged, tag,
+    Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
+    EncodeTagged, EncodingOptions, Implicit, Tagged, tag,
 };
 
 use crate::ext::GeneralSubtrees;
@@ -29,7 +30,7 @@ const EXCLUDED_SUBTREES: &[u8] = &[0xA1];
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x509::{ext::{GeneralSubtree, GeneralSubtrees, NameConstraints}, name::GeneralName};
 ///
 /// let permitted = GeneralSubtrees::new(vec![
@@ -42,7 +43,7 @@ const EXCLUDED_SUBTREES: &[u8] = &[0xA1];
 /// let (_, back) = NameConstraints::decode(&der, &DecodingOptions::default())?;
 /// assert!(back.permitted_subtrees().is_some());
 /// assert!(back.excluded_subtrees().is_none());
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct NameConstraints {
@@ -56,9 +57,9 @@ impl NameConstraints {
     pub fn new(
         permitted_subtrees: Option<GeneralSubtrees>,
         excluded_subtrees: Option<GeneralSubtrees>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if permitted_subtrees.is_none() && excluded_subtrees.is_none() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             permitted_subtrees,
@@ -113,19 +114,18 @@ impl DecodeInner for NameConstraints {
     /// Both optional fields are read in schema order. An empty outer
     /// SEQUENCE or an empty subtree list is `MalformedValue`. Variable time:
     /// branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let permitted_subtrees = fields.get_implicit_opt::<GeneralSubtrees>(PERMITTED_SUBTREES)?;
-        let excluded_subtrees = fields.get_implicit_opt::<GeneralSubtrees>(EXCLUDED_SUBTREES)?;
-        fields.end()?;
-        Ok((
-            element.total_len(),
-            Self::new(permitted_subtrees, excluded_subtrees)?,
-        ))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let permitted_subtrees =
+            fields.field_implicit_opt::<GeneralSubtrees>(PERMITTED_SUBTREES, context)?;
+        let excluded_subtrees =
+            fields.field_implicit_opt::<GeneralSubtrees>(EXCLUDED_SUBTREES, context)?;
+        fields.finish()?;
+        Self::new(permitted_subtrees, excluded_subtrees)
     }
 }
 
@@ -136,7 +136,7 @@ impl Tagged for NameConstraints {
 }
 
 impl EncodeContent for NameConstraints {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.permitted_subtrees.as_ref().map_or(0, |subtrees| {
             Implicit::new(PERMITTED_SUBTREES, subtrees).encoded_len(rules)
         }) + self.excluded_subtrees.as_ref().map_or(0, |subtrees| {
@@ -144,34 +144,42 @@ impl EncodeContent for NameConstraints {
         })
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(subtrees) = &self.permitted_subtrees {
-            at += Implicit::new(PERMITTED_SUBTREES, subtrees).encode(rules, out)?;
+            Implicit::new(PERMITTED_SUBTREES, subtrees).encode_to_writer(rules, out)?;
         }
         if let Some(subtrees) = &self.excluded_subtrees {
-            at += Implicit::new(EXCLUDED_SUBTREES, subtrees).encode(rules, &mut out[at..])?;
+            Implicit::new(EXCLUDED_SUBTREES, subtrees).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
 impl EncodeTagged for NameConstraints {}
 
 impl Encode for NameConstraints {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -236,8 +244,8 @@ mod tests {
     #[test]
     fn an_empty_constraint_or_subtree_list_is_rejected() {
         assert!(matches!(
-            NameConstraints::new(None, None),
-            Err(Asn1Error::MalformedValue)
+            failure(NameConstraints::new(None, None)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         for wire in [
             &b"\x30\x00"[..],
@@ -245,8 +253,8 @@ mod tests {
             &b"\x30\x02\xa1\x00"[..],
         ] {
             assert!(matches!(
-                NameConstraints::decode(wire, &options()),
-                Err(Asn1Error::MalformedValue)
+                failure(NameConstraints::decode(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
     }
@@ -268,12 +276,18 @@ mod tests {
     #[test]
     fn a_non_sequence_outer_tag_and_trailing_field_are_rejected() {
         assert!(matches!(
-            NameConstraints::decode(b"\x31\x0a\xa0\x08\x30\x06\x82\x04x.tw", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(NameConstraints::decode(
+                b"\x31\x0a\xa0\x08\x30\x06\x82\x04x.tw",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            NameConstraints::decode(b"\x30\x0c\xa0\x08\x30\x06\x82\x04x.tw\x05\x00", &options()),
-            Err(Asn1Error::TrailingData)
+            failure(NameConstraints::decode(
+                b"\x30\x0c\xa0\x08\x30\x06\x82\x04x.tw\x05\x00",
+                &options()
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 }

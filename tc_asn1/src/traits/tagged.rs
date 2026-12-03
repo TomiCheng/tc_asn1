@@ -1,11 +1,7 @@
-/// The tag a type reads and writes on its own, as the identifier octets.
-///
-/// A caller that must recognize the type before decoding it, such as
-/// [`Children::get_opt`](crate::Children::get_opt) on an OPTIONAL field,
-/// compares this with the next tag on the wire. [`Encode`](crate::Encode)
-/// implementations pass it to [`EncodeTagged`](crate::EncodeTagged).
+/// A type with a single tag of its own, the one
+/// [`DecodeInner`](crate::DecodeInner) and [`Encode`](crate::Encode) use
+/// for it. A CHOICE has none and does not implement this.
 pub trait Tagged {
-    /// The identifier octets: the universal tag for the built-in types, the
-    /// outer SEQUENCE tag for a structure defined on top of them.
+    /// The identifier octets, such as `[0x02]` for INTEGER.
     const TAG: &'static [u8];
 }

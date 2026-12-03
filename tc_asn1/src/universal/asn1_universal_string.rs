@@ -1,20 +1,12 @@
-//! X.680 §41 `UniversalString`, universal tag 28: UCS-4, four big-endian
-//! octets per character.
-//!
-//! Every Unicode scalar value fits, characters outside the BMP as a single
-//! code point; a Rust string already excludes surrogates and values above
-//! `U+10FFFF`, so building never fails and decoding checks each code
-//! point. Rare in practice, UTF8String having taken its place. The
-//! constructed form BER allows and CER requires over 1000 octets is
-//! [`Asn1Constructed`](crate::Asn1Constructed) with tag `0x3C`.
+use super::cer_common::check_cer_primitive;
+use std::io::{self, Read, Write};
 
-use alloc::string::String;
-
-use super::cer_common::too_long_for_cer;
-use crate::traits::encode::default_encode;
+use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
+use crate::traits::encode_tagged::default_encode_tagged_to_writer;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// Any Unicode text, written as UCS-4.
@@ -22,14 +14,14 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Asn1UniversalString, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1UniversalString, Decode, DecodingOptions, Encode, EncodingOptions};
 ///
 /// let text = Asn1UniversalString::new("A\u{1F600}");
 /// let der = text.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(der, [0x1C, 0x08, 0x00, 0x00, 0x00, 0x41, 0x00, 0x01, 0xF6, 0x00]);
 /// let (_, back) = Asn1UniversalString::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back.as_str(), "A\u{1F600}");
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1UniversalString {
@@ -52,7 +44,6 @@ impl Asn1UniversalString {
         &self.text
     }
 
-    /// Four octets per character.
     fn wire_len(&self) -> usize {
         self.text.chars().count() * 4
     }
@@ -64,38 +55,26 @@ impl From<String> for Asn1UniversalString {
     }
 }
 
-impl core::fmt::Display for Asn1UniversalString {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl std::fmt::Display for Asn1UniversalString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.text)
     }
 }
 
-impl DecodeInner for Asn1UniversalString {
-    fn decode_inner(
-        buff: &[u8],
-        context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        // Only the primitive form; the constructed form is Asn1Constructed with tag 0x3C.
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
-    }
-}
-
-impl Decode for Asn1UniversalString {}
-impl Tagged for Asn1UniversalString {
-    const TAG: &'static [u8] = Self::TAG;
-}
-
 impl DecodeContent for Asn1UniversalString {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
+    fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         let units = value.chunks_exact(4);
         if !units.remainder().is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         let mut text = String::with_capacity(units.len());
         for bytes in units {
@@ -108,61 +87,52 @@ impl DecodeContent for Asn1UniversalString {
 }
 
 impl EncodeContent for Asn1UniversalString {
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        self.wire_len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        let wire: Vec<u8> = self
+            .text
+            .chars()
+            .flat_map(|ch| u32::from(ch).to_be_bytes())
+            .collect();
+        out.value(&wire)
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..self.wire_len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        for (slot, ch) in out.chunks_exact_mut(4).zip(self.text.chars()) {
-            slot.copy_from_slice(&u32::from(ch).to_be_bytes());
-        }
-        Ok(out.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.wire_len() as u64
     }
 }
 
 impl EncodeTagged for Asn1UniversalString {
-    fn encode_tagged(
+    fn encode_tagged_to_writer<W: Write>(
         &self,
         tag: &[u8],
         rules: &EncodingOptions,
-        out: &mut [u8],
-    ) -> Result<usize, Asn1Error> {
-        if too_long_for_cer(self.wire_len(), rules) {
-            return Err(Asn1Error::PrimitiveTooLong);
-        }
-        default_encode(self, tag, rules, out)
-    }
-}
-
-impl Encode for Asn1UniversalString {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.encoded_len_tagged(Self::TAG, rules)
-    }
-
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        check_cer_primitive(self.wire_len(), rules)?;
+        default_encode_tagged_to_writer(self, tag, rules, out)
     }
 }
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1UniversalString {
-    /// Wipes the text and leaves the string empty.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         crate::wipe::wipe_string(&mut self.text);
     }
 }
 
+super::universal_type!(Asn1UniversalString);
+
 #[cfg(test)]
 mod tests {
-    use alloc::string::{String, ToString};
+    use crate::asn1_error::asn1_result;
 
     use super::Asn1UniversalString;
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn options() -> DecodingOptions {
         DecodingOptions::default()
@@ -198,14 +168,17 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    Asn1UniversalString::decode(wire, &options()),
+                    asn1_result(Asn1UniversalString::decode(wire, &options())),
                     Err(Asn1Error::MalformedValue)
                 ),
                 "{wire:02X?}"
             );
         }
         assert!(matches!(
-            Asn1UniversalString::decode(&[0x3C, 0x02, 0x1C, 0x00], &options()),
+            asn1_result(Asn1UniversalString::decode(
+                &[0x3C, 0x02, 0x1C, 0x00],
+                &options()
+            )),
             Err(Asn1Error::UnexpectedTag)
         ));
     }
@@ -219,7 +192,7 @@ mod tests {
                 .is_ok()
         );
         assert!(matches!(
-            Asn1UniversalString::new(&"a".repeat(251)).encode_to_vec(&cer),
+            asn1_result(Asn1UniversalString::new(&"a".repeat(251)).encode_to_vec(&cer)),
             Err(Asn1Error::PrimitiveTooLong)
         ));
     }

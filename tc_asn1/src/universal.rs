@@ -21,14 +21,16 @@ mod asn1_utc_time;
 mod asn1_utf8_string;
 mod asn1_visible_string;
 mod base128;
-pub(crate) mod cer_common;
+mod cer_common;
 mod date_time;
 mod integer_octets;
 mod real_number;
+/// The identifier octets of the universal types, one constant each; the
+/// `CONSTRUCTED_` ones carry the constructed bit, for the segmented forms.
 pub mod tag;
-
 mod time_value;
-//
+mod universal_type;
+
 pub use asn1_bit_string::Asn1BitString;
 pub use asn1_bmp_string::Asn1BmpString;
 pub use asn1_boolean::Asn1Boolean;
@@ -51,3 +53,4 @@ pub use asn1_universal_string::Asn1UniversalString;
 pub use asn1_utc_time::Asn1UtcTime;
 pub use asn1_utf8_string::Asn1Utf8String;
 pub use asn1_visible_string::Asn1VisibleString;
+pub(crate) use universal_type::universal_type;

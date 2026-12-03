@@ -11,11 +11,12 @@
 //! location says where it is available. Unknown method OIDs are preserved.
 //! Whether a method permits a particular kind of `GeneralName` belongs to
 //! the profile or protocol using this structure.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Oid, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
+    Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
     EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
@@ -26,7 +27,7 @@ use crate::{ext::AccessMethod, name::GeneralName};
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x509::{ext::{AccessDescription, AccessMethod}, name::GeneralName};
 ///
 /// let description = AccessDescription::new(
@@ -38,7 +39,7 @@ use crate::{ext::AccessMethod, name::GeneralName};
 /// let der = description.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = AccessDescription::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back, description);
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct AccessDescription {
@@ -81,22 +82,19 @@ impl fmt::Display for AccessDescription {
 impl DecodeInner for AccessDescription {
     /// Both fields are required and no field may follow the location.
     /// Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let access_method = fields.get()?;
-        let access_location = fields.get()?;
-        fields.end()?;
-        Ok((
-            element.total_len(),
-            Self {
-                access_method,
-                access_location,
-            },
-        ))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let access_method = fields.field(context)?;
+        let access_location = fields.field(context)?;
+        fields.finish()?;
+        Ok(Self {
+            access_method,
+            access_location,
+        })
     }
 }
 
@@ -107,32 +105,40 @@ impl Tagged for AccessDescription {
 }
 
 impl EncodeContent for AccessDescription {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.access_method.encoded_len(rules) + self.access_location.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.access_method.encode(rules, out)?;
-        at += self.access_location.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.access_method.encode_to_writer(rules, out)?;
+        self.access_location.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for AccessDescription {}
 
 impl Encode for AccessDescription {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Asn1Oid, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -198,16 +204,25 @@ mod tests {
     #[test]
     fn wrong_field_types_or_an_outer_set_are_rejected() {
         assert!(matches!(
-            AccessDescription::decode(b"\x30\x08\x16\x00\x82\x04x.tw", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(AccessDescription::decode(
+                b"\x30\x08\x16\x00\x82\x04x.tw",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            AccessDescription::decode(b"\x30\x07\x06\x01\x2a\x16\x02hi", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(AccessDescription::decode(
+                b"\x30\x07\x06\x01\x2a\x16\x02hi",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            AccessDescription::decode(b"\x31\x09\x06\x01\x2a\x82\x04x.tw", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(AccessDescription::decode(
+                b"\x31\x09\x06\x01\x2a\x82\x04x.tw",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

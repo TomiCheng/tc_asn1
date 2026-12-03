@@ -12,11 +12,13 @@
 //! and `A1 { string }`. Rare in practice; here for completeness of the
 //! GeneralName CHOICE. Inside a GeneralName the SEQUENCE tag is replaced by
 //! `A5`, on its own it is `30`.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Children, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
+    Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
     EncodeContent, EncodeTagged, EncodingOptions, Explicit, Tagged, tag,
 };
 use tc_asn1_x500::DirectoryString;
@@ -29,7 +31,7 @@ const PARTY_NAME: &[u8] = &[0xA1];
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x500::DirectoryString;
 /// use tc_asn1_x509::name::EdiPartyName;
 ///
@@ -40,7 +42,7 @@ const PARTY_NAME: &[u8] = &[0xA1];
 /// let der = party.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = EdiPartyName::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back.party_name().as_str(), Some("Acme"));
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct EdiPartyName {
@@ -85,13 +87,19 @@ impl fmt::Display for EdiPartyName {
 }
 
 impl DecodeContent for EdiPartyName {
+    const CONSTRUCTED: bool = true;
+
     /// The two fields, as under `30` on its own or `A5` inside a
     /// GeneralName.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let name_assigner = fields.get_explicit_opt(NAME_ASSIGNER)?;
-        let party_name = fields.get_explicit(PARTY_NAME)?;
-        fields.end()?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
+        let name_assigner = fields.field_explicit_opt(NAME_ASSIGNER, context)?;
+        let party_name = fields.field_explicit(PARTY_NAME, context)?;
+        fields.finish()?;
         Ok(Self {
             name_assigner,
             party_name,
@@ -100,13 +108,11 @@ impl DecodeContent for EdiPartyName {
 }
 
 impl DecodeInner for EdiPartyName {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
@@ -117,37 +123,46 @@ impl Tagged for EdiPartyName {
 }
 
 impl EncodeContent for EdiPartyName {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.name_assigner.as_ref().map_or(0, |assigner| {
             Explicit::new(NAME_ASSIGNER, assigner).encoded_len(rules)
         }) + Explicit::new(PARTY_NAME, &self.party_name).encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(assigner) = &self.name_assigner {
-            at += Explicit::new(NAME_ASSIGNER, assigner).encode(rules, out)?;
+            Explicit::new(NAME_ASSIGNER, assigner).encode_to_writer(rules, out)?;
         }
-        at += Explicit::new(PARTY_NAME, &self.party_name).encode(rules, &mut out[at..])?;
-        Ok(at)
+        Explicit::new(PARTY_NAME, &self.party_name).encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for EdiPartyName {}
 
 impl Encode for EdiPartyName {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
     use tc_asn1_x500::DirectoryString;
@@ -188,12 +203,18 @@ mod tests {
     #[test]
     fn a_missing_party_name_or_a_bare_string_is_rejected() {
         for (wire, error) in [
-            (&b"\x30\x00"[..], Asn1Error::Truncated),
-            (b"\x30\x06\xa0\x04\x13\x02Ab", Asn1Error::Truncated), // assigner only
-            (b"\x30\x04\x13\x02Ab", Asn1Error::UnexpectedTag),     // no wrapper
+            (&b"\x30\x00"[..], Failure::Kind(ErrorKind::UnexpectedEof)),
+            (
+                b"\x30\x06\xa0\x04\x13\x02Ab",
+                Failure::Kind(ErrorKind::UnexpectedEof),
+            ), // assigner only
+            (
+                b"\x30\x04\x13\x02Ab",
+                Failure::Asn1(Asn1Error::UnexpectedTag),
+            ), // no wrapper
         ] {
             assert_eq!(
-                EdiPartyName::decode(wire, &options()).unwrap_err(),
+                failure(EdiPartyName::decode(wire, &options())).unwrap_err(),
                 error,
                 "{wire:02X?}"
             );

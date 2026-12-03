@@ -5,13 +5,13 @@
 //!     organization  DisplayText,
 //!     noticeNumbers SEQUENCE OF INTEGER }
 //! ```
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1Ref, Asn1SequenceOf, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Integer, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::ext::DisplayText;
@@ -28,7 +28,7 @@ use crate::ext::DisplayText;
 /// assert_eq!(reference.to_string(), "Example: 1, 2");
 /// let der = reference.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(NoticeReference::decode_der(&der, &DecodingOptions::default())?.1, reference);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct NoticeReference {
@@ -68,33 +68,34 @@ impl fmt::Display for NoticeReference {
 }
 
 impl DecodeInner for NoticeReference {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let organization = fields.get::<DisplayText>()?;
-        let notice_numbers = fields.get::<Asn1SequenceOf<Asn1Integer>>()?;
-        fields.end()?;
-        Ok((
-            element.total_len(),
-            Self {
-                organization,
-                notice_numbers,
-            },
-        ))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let organization = fields.field::<DisplayText>(context)?;
+        let notice_numbers = fields.field::<Asn1SequenceOf<Asn1Integer>>(context)?;
+        fields.finish()?;
+        Ok(Self {
+            organization,
+            notice_numbers,
+        })
     }
 }
 
 impl EncodeContent for NoticeReference {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.organization.encoded_len(rules) + self.notice_numbers.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let at = self.organization.encode(rules, out)?;
-        Ok(at + self.notice_numbers.encode(rules, &mut out[at..])?)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.organization.encode_to_writer(rules, out)?;
+        self.notice_numbers.encode_to_writer(rules, out)
     }
 }
 
@@ -107,28 +108,34 @@ impl Tagged for NoticeReference {
 impl EncodeTagged for NoticeReference {}
 
 impl Encode for NoticeReference {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use super::NoticeReference;
     use crate::ext::DisplayText;
-    use alloc::{string::ToString, vec};
-    use tc_asn1::{Asn1Integer, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::test_util::{Failure, failure};
+    use tc_asn1::{Asn1Error, Asn1Integer, Decode, DecodingOptions, Encode, EncodingOptions};
 
     #[test]
     fn missing_fields_are_rejected() {
         for wire in [&b"\x30\x00"[..], &b"\x30\x03\x0c\x01O"[..]] {
             assert!(matches!(
-                NoticeReference::decode(wire, &DecodingOptions::default()),
-                Err(tc_asn1::Asn1Error::Truncated)
+                failure(NoticeReference::decode(wire, &DecodingOptions::default())),
+                Err(Failure::Kind(ErrorKind::UnexpectedEof))
             ));
         }
     }
@@ -137,8 +144,8 @@ mod tests {
     fn extra_fields_are_rejected() {
         let wire = &b"\x30\x07\x0c\x01O\x30\x00\x05\x00"[..];
         assert!(matches!(
-            NoticeReference::decode(wire, &DecodingOptions::default()),
-            Err(tc_asn1::Asn1Error::TrailingData)
+            failure(NoticeReference::decode(wire, &DecodingOptions::default())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 
@@ -150,8 +157,8 @@ mod tests {
             &b"\x30\x05\x0c\x01O\x31\x00"[..],
         ] {
             assert!(matches!(
-                NoticeReference::decode(wire, &DecodingOptions::default()),
-                Err(tc_asn1::Asn1Error::UnexpectedTag)
+                failure(NoticeReference::decode(wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::UnexpectedTag))
             ));
         }
     }

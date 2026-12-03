@@ -1,35 +1,7 @@
-use crate::{Asn1Error, DecodingContext, DecodingOptions};
+use std::io::{self, Read};
 
-/// Reads the contents octets of a primitive encoding, the tag and length
-/// having been consumed by the caller.
-///
-/// This is the layer the IMPLICIT tagging helper
-/// ([`Children::get_implicit_opt`](crate::Children::get_implicit_opt)) uses:
-/// the tag on the wire is not the type's own, so only the contents can be
-/// handed over. Types with DER contents rules (BOOLEAN, BIT STRING, REAL,
-/// the time types) check them when `context.is_der()` and return
-/// [`Asn1Error::NotDer`] on a violation.
-pub trait DecodeContent: Sized {
-    /// `value` is exactly the contents octets. Implementations check the
-    /// contents against `context.options()` (the length limit) and, under
-    /// DER, the canonical form.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error>;
-}
-
-/// Reads one complete TLV under the type's own tag, inside a decoding
-/// already in progress.
-///
-/// Every type implements this; it is what a SEQUENCE calls for each of its
-/// fields, through [`Children`](crate::Children). The tag is checked here
-/// (a mismatch is [`Asn1Error::UnexpectedTag`]), the length is read and the
-/// contents are decoded, with the caller's context carrying the nesting
-/// depth and the DER flag along.
-pub trait DecodeInner: Sized {
-    /// Decodes the TLV at the start of `buff`, ignoring what follows, and
-    /// returns the number of octets it took together with the value.
-    fn decode_inner(buff: &[u8], context: &mut DecodingContext)
-    -> Result<(usize, Self), Asn1Error>;
-}
+use super::decode_inner::read_node;
+use crate::{Asn1Reader, DecodeInner, DecodingContext, DecodingOptions};
 
 /// The standalone entry points: a fresh context per call, BER-lenient or
 /// DER. Implemented as `impl Decode for T {}` on top of [`DecodeInner`].
@@ -39,13 +11,80 @@ pub trait DecodeInner: Sized {
 pub trait Decode: DecodeInner {
     /// Accepts every encoding [`DecodeInner`] accepts: definite or
     /// indefinite lengths, non-minimal contents, unsorted SETs.
-    fn decode(buff: &[u8], options: &DecodingOptions) -> Result<(usize, Self), Asn1Error> {
-        Self::decode_inner(buff, &mut DecodingContext::new(options.clone()))
+    fn decode(buff: &[u8], options: &DecodingOptions) -> io::Result<(usize, Self)> {
+        let mut reader = Asn1Reader::new(buff, options.clone());
+        let value = Self::decode_from_reader(&mut reader)?;
+        Ok((buff.len() - reader.into_inner().len(), value))
     }
 
     /// Enforces DER throughout: any encoding that is valid BER but not the
-    /// canonical form is [`Asn1Error::NotDer`].
-    fn decode_der(buff: &[u8], options: &DecodingOptions) -> Result<(usize, Self), Asn1Error> {
-        Self::decode_inner(buff, &mut DecodingContext::new_der(options.clone()))
+    /// canonical form is [`Asn1Error::NotDer`](crate::Asn1Error::NotDer).
+    fn decode_der(buff: &[u8], options: &DecodingOptions) -> io::Result<(usize, Self)> {
+        let mut reader = Asn1Reader::new(buff, options.clone());
+        let value = Self::decode_der_from_reader(&mut reader)?;
+        Ok((buff.len() - reader.into_inner().len(), value))
+    }
+
+    /// Reads the next value from `reader` and decodes it as BER, with a fresh
+    /// context under the reader's options. Input that ends before a value
+    /// starts is `io::ErrorKind::UnexpectedEof`.
+    fn decode_from_reader<R: Read>(reader: &mut Asn1Reader<R>) -> io::Result<Self> {
+        let mut context = DecodingContext::new(reader.options().clone());
+        read_node(reader)?;
+        let result = Self::decode_inner_from_reader(reader, &mut context);
+        reader.guard(result)
+    }
+
+    /// [`decode_from_reader`](Self::decode_from_reader) under the DER rules:
+    /// any encoding that is valid BER but not the canonical form is
+    /// [`Asn1Error::NotDer`](crate::Asn1Error::NotDer).
+    fn decode_der_from_reader<R: Read>(reader: &mut Asn1Reader<R>) -> io::Result<Self> {
+        let mut context = DecodingContext::new_der(reader.options().clone());
+        read_node(reader)?;
+        let result = Self::decode_inner_from_reader(reader, &mut context);
+        reader.guard(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::universal::{Asn1Boolean, Asn1Integer, Asn1SequenceOf};
+
+    #[test]
+    fn decode_is_lenient_and_decode_der_is_strict() {
+        let options = DecodingOptions::default();
+        let wire = [0x01, 0x01, 0x01];
+        let (used, value) = Asn1Boolean::decode(&wire, &options).unwrap();
+        assert_eq!((used, value.is_true()), (3, true));
+        let error = Asn1Boolean::decode_der(&wire, &options).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let (_, value) = Asn1Boolean::decode_der(&[0x01, 0x01, 0xFF], &options).unwrap();
+        assert!(value.is_true());
+    }
+
+    #[test]
+    fn a_long_form_length_where_the_short_form_fits_is_not_der() {
+        let options = DecodingOptions::default();
+        let wire = [0x02, 0x81, 0x01, 0x05];
+        assert!(Asn1Integer::decode(&wire, &options).is_ok());
+        let error = Asn1Integer::decode_der(&wire, &options).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let nested = [0x30, 0x81, 0x03, 0x02, 0x01, 0x05];
+        assert!(Asn1SequenceOf::<Asn1Integer>::decode(&nested, &options).is_ok());
+        assert!(Asn1SequenceOf::<Asn1Integer>::decode_der(&nested, &options).is_err());
+    }
+
+    #[test]
+    fn decode_from_reader_takes_the_next_value_with_the_reader_options() {
+        let input = [0x01, 0x01, 0x01, 0x01, 0x01, 0x01];
+        let mut reader = Asn1Reader::new(&input[..], DecodingOptions::default());
+        assert!(
+            Asn1Boolean::decode_from_reader(&mut reader)
+                .unwrap()
+                .is_true()
+        );
+        let error = Asn1Boolean::decode_der_from_reader(&mut reader).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 }

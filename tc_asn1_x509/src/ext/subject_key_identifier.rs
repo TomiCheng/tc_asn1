@@ -11,13 +11,12 @@
 //! (typically a SHA-1 of the subjectPublicKey BIT STRING) but any octets
 //! will do, as long as issuer and subject agree; the extension is never
 //! critical. This type carries the octets and does no hashing.
-
-use alloc::vec::Vec;
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1OctetString, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1OctetString, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 /// A non-empty key identifier.
@@ -36,7 +35,7 @@ use tc_asn1::{
 /// let der = ski.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = SubjectKeyIdentifier::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back, ski);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SubjectKeyIdentifier {
@@ -46,10 +45,10 @@ pub struct SubjectKeyIdentifier {
 impl SubjectKeyIdentifier {
     /// An empty identifier is `MalformedValue`: the schema allows it, but
     /// it can identify nothing.
-    pub fn new(key_identifier: impl Into<Vec<u8>>) -> Result<Self, Asn1Error> {
+    pub fn new(key_identifier: impl Into<Vec<u8>>) -> io::Result<Self> {
         let key_identifier = key_identifier.into();
         if key_identifier.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             key_identifier: Asn1OctetString::from(key_identifier),
@@ -75,26 +74,31 @@ impl fmt::Display for SubjectKeyIdentifier {
 impl DecodeInner for SubjectKeyIdentifier {
     /// An empty OCTET STRING is `MalformedValue`. Variable time: branches
     /// only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, key_identifier) = Asn1OctetString::decode_inner(buff, context)?;
+    ) -> io::Result<Self> {
+        let key_identifier = Asn1OctetString::decode_inner_from_reader(reader, context)?;
         if key_identifier.as_bytes().is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
-        Ok((used, Self { key_identifier }))
+        Ok(Self { key_identifier })
     }
 }
 
 impl DecodeContent for SubjectKeyIdentifier {
+    const CONSTRUCTED: bool = false;
+
     /// The OCTET STRING contents, as under an IMPLICIT tag such as CMS's
     /// `[0]` subjectKeyIdentifier; empty is `MalformedValue`. Variable time:
     /// branches only on the encoding structure.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let key_identifier = Asn1OctetString::decode_content(value, context)?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let key_identifier = Asn1OctetString::decode_content_from_reader(reader, context)?;
         if key_identifier.as_bytes().is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self { key_identifier })
     }
@@ -107,31 +111,38 @@ impl Tagged for SubjectKeyIdentifier {
 }
 
 impl EncodeContent for SubjectKeyIdentifier {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.key_identifier.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.key_identifier.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.key_identifier.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for SubjectKeyIdentifier {}
 
 impl Encode for SubjectKeyIdentifier {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions};
 
@@ -182,20 +193,23 @@ mod tests {
     #[test]
     fn an_empty_identifier_is_rejected_when_built_or_decoded() {
         assert!(matches!(
-            SubjectKeyIdentifier::new(Vec::new()),
-            Err(Asn1Error::MalformedValue)
+            failure(SubjectKeyIdentifier::new(Vec::new())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            SubjectKeyIdentifier::decode(b"\x04\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(SubjectKeyIdentifier::decode(b"\x04\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
     #[test]
     fn anything_but_an_octet_string_is_rejected() {
         assert!(matches!(
-            SubjectKeyIdentifier::decode(b"\x03\x02\x00\x01", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(SubjectKeyIdentifier::decode(
+                b"\x03\x02\x00\x01",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

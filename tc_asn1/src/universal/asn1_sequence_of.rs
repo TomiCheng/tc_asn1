@@ -1,18 +1,12 @@
-//! X.690 §8.10 SEQUENCE OF, universal tag 16 (`30`): an
-//! [`Asn1Constructed`] whose elements are all one type, written in the
-//! stored order under every rule set.
-//!
-//! A SEQUENCE with fields of different types is not this; such a structure
-//! implements the traits itself and reads its fields through
-//! [`Children`](Children).
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-
-use super::cer_common::constructed_tag;
-use crate::traits::encode::{default_encode, default_encoded_len};
+use crate::extensions::Asn1ReaderDecode;
+use crate::traits::encode_tagged::{
+    constructed_tag, default_encode_tagged_to_writer, default_encoded_len_tagged,
+};
 use crate::{
-    Asn1Constructed, Asn1Error, Children, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Length, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Kind, Tagged,
 };
 
 /// A homogeneous SEQUENCE OF. Order is significant, so every rule set writes
@@ -21,7 +15,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Asn1Integer, Asn1SequenceOf, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1Integer, Asn1SequenceOf, Decode, DecodingOptions, Encode, EncodingOptions};
 ///
 /// let list = Asn1SequenceOf::new(vec![Asn1Integer::from(2), Asn1Integer::from(1)]);
 /// let der = list.encode_to_vec(&EncodingOptions::DER)?;
@@ -30,11 +24,11 @@ use crate::{
 /// let (_, back) = Asn1SequenceOf::<Asn1Integer>::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back.elements().len(), 2);
 /// assert_eq!(back, list);
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1SequenceOf<T> {
-    elements: Asn1Constructed<T>,
+    elements: Vec<T>,
 }
 
 impl<T> Asn1SequenceOf<T> {
@@ -43,91 +37,123 @@ impl<T> Asn1SequenceOf<T> {
 
     /// From the elements in wire order.
     pub fn new(elements: Vec<T>) -> Self {
-        Self {
-            elements: Asn1Constructed::new(Self::TAG, elements),
-        }
+        Self { elements }
     }
 
     /// The elements in the stored order, which is the wire order.
     pub fn elements(&self) -> &[T] {
-        self.elements.items()
+        &self.elements
     }
 
     /// [`elements`](Self::elements), owned.
     pub fn into_elements(self) -> Vec<T> {
-        self.elements.into_items()
+        self.elements
     }
 }
 
 impl<T: DecodeInner> DecodeContent for Asn1SequenceOf<T> {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let elements = Children::from_contents(value, context)?.collect_all()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        match (reader.kind(), reader.length()) {
+            (Some(Kind::Begin), Some(Asn1Length::Indefinite)) if context.is_der() => {
+                return Err(invalid("indefinite length under DER"));
+            }
+            (Some(Kind::Begin), _) => {}
+            (Some(_), _) => return Err(invalid("primitive encoding of a constructed type")),
+            (None, _) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "decode_content_from_reader only after read gives Begin or Primitive",
+                ));
+            }
+        }
+        let mut scope = context.enter()?;
+        let context = scope.context();
+        let mut elements = Vec::new();
+        loop {
+            match reader.read()? {
+                Some(Kind::End) => break,
+                Some(_) => elements.push(T::decode_inner_from_reader(reader, context)?),
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
+            }
+        }
         Ok(Self::new(elements))
     }
 }
 
 impl<T: DecodeInner> DecodeInner for Asn1SequenceOf<T> {
-    /// A SET or a primitive tag is `UnexpectedTag`; so is an element that
-    /// is not a `T`. Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, elements) = Asn1Constructed::decode_inner(buff, context)?;
-        if elements.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        Ok((used, Self { elements }))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
 impl<T: DecodeInner> Decode for Asn1SequenceOf<T> {}
 
+impl<T: Encode> EncodeContent for Asn1SequenceOf<T> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        for element in &self.elements {
+            element.encode_to_writer(rules, out)?;
+        }
+        Ok(())
+    }
+
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
+        self.elements.iter().fold(0u64, |sum, element| {
+            sum.saturating_add(element.encoded_len(rules))
+        })
+    }
+}
+
 impl<T> Tagged for Asn1SequenceOf<T> {
     const TAG: &'static [u8] = Self::TAG;
 }
 
-impl<T: Encode> EncodeContent for Asn1SequenceOf<T> {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.elements.content_len(rules)
-    }
-
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.elements.encode_content(rules, out)
-    }
-}
-
-/// The default header with the constructed bit forced on, as for [`Asn1Constructed`].
 impl<T: Encode> EncodeTagged for Asn1SequenceOf<T> {
-    fn encoded_len_tagged(&self, tag: &[u8], rules: &EncodingOptions) -> usize {
-        default_encoded_len(self, &constructed_tag(tag), rules)
+    fn encoded_len_tagged(&self, tag: &[u8], rules: &EncodingOptions) -> u64 {
+        default_encoded_len_tagged(self, &constructed_tag(tag), rules)
     }
 
-    fn encode_tagged(
+    fn encode_tagged_to_writer<W: Write>(
         &self,
         tag: &[u8],
         rules: &EncodingOptions,
-        out: &mut [u8],
-    ) -> Result<usize, Asn1Error> {
-        default_encode(self, &constructed_tag(tag), rules, out)
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        default_encode_tagged_to_writer(self, &constructed_tag(tag), rules, out)
     }
 }
 
 impl<T: Encode> Encode for Asn1SequenceOf<T> {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
 #[cfg(feature = "zeroize")]
 impl<T: tc_zeroize::Zeroize> tc_zeroize::Zeroize for Asn1SequenceOf<T> {
-    /// Wipes every element and leaves the sequence empty.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         tc_zeroize::Zeroize::zeroize(&mut self.elements);
     }
@@ -135,14 +161,9 @@ impl<T: tc_zeroize::Zeroize> tc_zeroize::Zeroize for Asn1SequenceOf<T> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-    use alloc::vec::Vec;
-
-    use super::Asn1SequenceOf;
-    use crate::{
-        Asn1Error, Asn1Integer, Decode, DecodingOptions, Encode, EncodingOptions, EncodingType,
-        LengthForm,
-    };
+    use super::*;
+    use crate::universal::Asn1Integer;
+    use crate::{DecodingOptions, EncodingType, LengthForm};
 
     fn der() -> EncodingOptions {
         EncodingOptions::DER
@@ -193,10 +214,8 @@ mod tests {
         assert_eq!(indefinite, [0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00]);
         let (used, back) = Asn1SequenceOf::<Asn1Integer>::decode(&indefinite, &options()).unwrap();
         assert_eq!((used, back), (7, list));
-        assert!(matches!(
-            Asn1SequenceOf::<Asn1Integer>::decode_der(&indefinite, &options()),
-            Err(Asn1Error::NotDer)
-        ));
+        let error = Asn1SequenceOf::<Asn1Integer>::decode_der(&indefinite, &options()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
@@ -212,29 +231,24 @@ mod tests {
         let (_, back) =
             Asn1SequenceOf::<Asn1SequenceOf<Asn1Integer>>::decode(&wire, &options()).unwrap();
         assert_eq!(back, nested);
-        assert!(matches!(
+        assert!(
             Asn1SequenceOf::<Asn1SequenceOf<Asn1Integer>>::decode(
                 &wire,
                 &DecodingOptions::new(1, 1024, 16)
-            ),
-            Err(Asn1Error::DepthExceeded)
-        ));
+            )
+            .is_err()
+        );
     }
 
     #[test]
-    fn the_wrong_container_tag_or_element_type_is_unexpected() {
+    fn the_wrong_container_tag_or_element_type_is_refused() {
         for wire in [
             &[0x31, 0x03, 0x02, 0x01, 0x01][..], // SET OF
             &[0x04, 0x03, 0x02, 0x01, 0x01],     // primitive
             &[0x30, 0x03, 0x04, 0x01, 0x01],     // an OCTET STRING among the INTEGERs
         ] {
-            assert!(
-                matches!(
-                    Asn1SequenceOf::<Asn1Integer>::decode(wire, &options()),
-                    Err(Asn1Error::UnexpectedTag)
-                ),
-                "{wire:02X?}"
-            );
+            let error = Asn1SequenceOf::<Asn1Integer>::decode(wire, &options()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{wire:02X?}");
         }
     }
 
@@ -245,9 +259,35 @@ mod tests {
         assert!(
             Asn1SequenceOf::<Asn1Integer>::decode(&wire, &DecodingOptions::new(8, 64, 3)).is_ok()
         );
-        assert!(matches!(
-            Asn1SequenceOf::<Asn1Integer>::decode(&wire, &DecodingOptions::new(8, 64, 2)),
-            Err(Asn1Error::ChildrenExceeded)
-        ));
+        assert!(
+            Asn1SequenceOf::<Asn1Integer>::decode(&wire, &DecodingOptions::new(8, 64, 2)).is_err()
+        );
+    }
+
+    #[test]
+    fn the_children_limit_applies_to_the_contents_alone_too() {
+        let contents = [0x02, 0x01, 0x01].repeat(3);
+        let mut context = DecodingContext::new(DecodingOptions::new(8, 64, 2));
+        assert!(Asn1SequenceOf::<Asn1Integer>::decode_content(&contents, &mut context).is_err());
+    }
+
+    #[test]
+    fn the_contents_alone_decode_from_a_slice() {
+        let back =
+            Asn1SequenceOf::<Asn1Integer>::decode_content(&[0x02, 0x01, 0x05], &mut ber()).unwrap();
+        assert_eq!(back, integers(&[5]));
+    }
+
+    #[test]
+    fn an_implicit_tag_is_forced_to_constructed() {
+        let mut writer = Asn1Writer::new(Vec::new());
+        integers(&[1])
+            .encode_tagged_to_writer(&[0x80], &der(), &mut writer)
+            .unwrap();
+        assert_eq!(writer.into_inner(), [0xA0, 0x03, 0x02, 0x01, 0x01]);
+    }
+
+    fn ber() -> DecodingContext {
+        DecodingContext::new(options())
     }
 }

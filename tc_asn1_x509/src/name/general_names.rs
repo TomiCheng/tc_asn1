@@ -7,13 +7,13 @@
 //! The value of subjectAltName and issuerAltName, and a field of
 //! authorityKeyIdentifier and cRLDistributionPoints. Never empty; the
 //! kinds may be mixed and repeated, in the order given.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-use core::fmt;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::name::GeneralName;
@@ -23,7 +23,7 @@ use crate::name::GeneralName;
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x509::name::{GeneralName, GeneralNames};
 ///
 /// // A subjectAltName covering two hosts and an address.
@@ -37,7 +37,7 @@ use crate::name::GeneralName;
 /// let der = names.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = GeneralNames::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back.names().len(), 3);
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct GeneralNames {
@@ -46,9 +46,9 @@ pub struct GeneralNames {
 
 impl GeneralNames {
     /// An empty list violates `SIZE (1..MAX)` and is `MalformedValue`.
-    pub fn new(names: Vec<GeneralName>) -> Result<Self, Asn1Error> {
+    pub fn new(names: Vec<GeneralName>) -> io::Result<Self> {
         if names.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             names: Asn1SequenceOf::new(names),
@@ -75,10 +75,15 @@ impl fmt::Display for GeneralNames {
 }
 
 impl DecodeContent for GeneralNames {
+    const CONSTRUCTED: bool = true;
+
     /// The names back to back, as under an IMPLICIT tag such as
     /// authorityKeyIdentifier's `[1]`; none is `MalformedValue`.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let names = Asn1SequenceOf::<GeneralName>::decode_content(value, context)?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let names = Asn1SequenceOf::<GeneralName>::decode_content_from_reader(reader, context)?;
         Self::new(names.into_elements())
     }
 }
@@ -86,13 +91,11 @@ impl DecodeContent for GeneralNames {
 impl DecodeInner for GeneralNames {
     /// An empty SEQUENCE is `MalformedValue`. Variable time: branches only
     /// on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
@@ -103,31 +106,38 @@ impl Tagged for GeneralNames {
 }
 
 impl EncodeContent for GeneralNames {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.names.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.names.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.names.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for GeneralNames {}
 
 impl Encode for GeneralNames {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -161,20 +171,20 @@ mod tests {
     #[test]
     fn an_empty_list_is_rejected_when_built_or_decoded() {
         assert!(matches!(
-            GeneralNames::new(Vec::new()),
-            Err(Asn1Error::MalformedValue)
+            failure(GeneralNames::new(Vec::new())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            GeneralNames::decode(b"\x30\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(GeneralNames::decode(b"\x30\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
     #[test]
     fn a_universal_string_among_the_names_is_unexpected() {
         assert!(matches!(
-            GeneralNames::decode(b"\x30\x06\x16\x04x.tw", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(GeneralNames::decode(b"\x30\x06\x16\x04x.tw", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

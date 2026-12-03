@@ -10,13 +10,12 @@
 //! order; [`KeyPurposeId`] supplies names for the known ones. What
 //! `anyExtendedKeyUsage` permits and how the list combines with KeyUsage
 //! are validation questions, not this type's.
-
-use alloc::vec::Vec;
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Oid, Asn1SequenceOf, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Oid, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::ext::KeyPurposeId;
@@ -41,7 +40,7 @@ use crate::ext::KeyPurposeId;
 /// let der = eku.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = ExtendedKeyUsage::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back, eku);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ExtendedKeyUsage {
@@ -50,9 +49,9 @@ pub struct ExtendedKeyUsage {
 
 impl ExtendedKeyUsage {
     /// An empty list violates `SIZE (1..MAX)` and is `MalformedValue`.
-    pub fn new(purposes: Vec<Asn1Oid>) -> Result<Self, Asn1Error> {
+    pub fn new(purposes: Vec<Asn1Oid>) -> io::Result<Self> {
         if purposes.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             purposes: Asn1SequenceOf::new(purposes),
@@ -92,15 +91,15 @@ impl fmt::Display for ExtendedKeyUsage {
 impl DecodeInner for ExtendedKeyUsage {
     /// An empty SEQUENCE is `MalformedValue`. Variable time: branches only
     /// on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, purposes) = Asn1SequenceOf::decode_inner(buff, context)?;
+    ) -> io::Result<Self> {
+        let purposes = Asn1SequenceOf::decode_inner_from_reader(reader, context)?;
         if purposes.elements().is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
-        Ok((used, Self { purposes }))
+        Ok(Self { purposes })
     }
 }
 
@@ -111,31 +110,38 @@ impl Tagged for ExtendedKeyUsage {
 }
 
 impl EncodeContent for ExtendedKeyUsage {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.purposes.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.purposes.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.purposes.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for ExtendedKeyUsage {}
 
 impl Encode for ExtendedKeyUsage {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1Error, Asn1Oid, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions,
@@ -195,12 +201,12 @@ mod tests {
     #[test]
     fn an_empty_list_is_rejected_when_built_or_decoded() {
         assert!(matches!(
-            ExtendedKeyUsage::new(Vec::new()),
-            Err(Asn1Error::MalformedValue)
+            failure(ExtendedKeyUsage::new(Vec::new())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            ExtendedKeyUsage::decode(b"\x30\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(ExtendedKeyUsage::decode(b"\x30\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
@@ -209,12 +215,15 @@ mod tests {
         let mut as_set: Vec<u8> = TLS.to_vec();
         as_set[0] = 0x31;
         assert!(matches!(
-            ExtendedKeyUsage::decode(&as_set, &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(ExtendedKeyUsage::decode(&as_set, &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            ExtendedKeyUsage::decode(b"\x30\x03\x02\x01\x01", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(ExtendedKeyUsage::decode(
+                b"\x30\x03\x02\x01\x01",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 

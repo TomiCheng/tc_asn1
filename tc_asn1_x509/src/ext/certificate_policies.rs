@@ -3,13 +3,13 @@
 //! ```text
 //! CertificatePolicies ::= SEQUENCE SIZE (1..MAX) OF PolicyInformation
 //! ```
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-use core::fmt;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Error, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::ext::PolicyInformation;
@@ -27,7 +27,7 @@ use crate::ext::PolicyInformation;
 /// let policies = CertificatePolicies::new(vec![policy])?;
 /// let der = policies.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(CertificatePolicies::decode_der(&der, &DecodingOptions::default())?.1, policies);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct CertificatePolicies {
@@ -37,7 +37,7 @@ pub struct CertificatePolicies {
 impl CertificatePolicies {
     /// Creates a non-empty list with unique policy OIDs.
     /// Empty lists or repeated OIDs return `MalformedValue`.
-    pub fn new(policies: Vec<PolicyInformation>) -> Result<Self, Asn1Error> {
+    pub fn new(policies: Vec<PolicyInformation>) -> io::Result<Self> {
         if policies.is_empty()
             || policies.iter().enumerate().any(|(i, p)| {
                 policies[..i]
@@ -45,7 +45,7 @@ impl CertificatePolicies {
                     .any(|q| p.policy_identifier() == q.policy_identifier())
             })
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             policies: Asn1SequenceOf::new(policies),
@@ -71,33 +71,39 @@ impl fmt::Display for CertificatePolicies {
 }
 
 impl DecodeContent for CertificatePolicies {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
         Self::new(
-            Asn1SequenceOf::<PolicyInformation>::decode_content(value, context)?.into_elements(),
+            Asn1SequenceOf::<PolicyInformation>::decode_content_from_reader(reader, context)?
+                .into_elements(),
         )
     }
 }
 
 impl DecodeInner for CertificatePolicies {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
 impl EncodeContent for CertificatePolicies {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.policies.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.policies.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.policies.encode_content_to_writer(rules, out)
     }
 }
 
@@ -110,12 +116,16 @@ impl Tagged for CertificatePolicies {
 impl EncodeTagged for CertificatePolicies {}
 
 impl Encode for CertificatePolicies {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
@@ -123,7 +133,7 @@ impl Encode for CertificatePolicies {
 mod tests {
     use super::CertificatePolicies;
     use crate::ext::{PolicyInformation, PolicyQualifierInfo};
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Asn1Oid, Decode, DecodingOptions, Encode, EncodingOptions};
 
     #[test]
@@ -138,23 +148,26 @@ mod tests {
         );
         assert_eq!(value.policies(), &[a.clone(), b]);
         assert!(matches!(
-            CertificatePolicies::new(vec![
+            failure(CertificatePolicies::new(vec![
                 a.clone(),
                 a.with_qualifiers(vec![PolicyQualifierInfo::cps("x").unwrap()])
-            ]),
-            Err(Asn1Error::MalformedValue)
+            ])),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            CertificatePolicies::new(vec![]),
-            Err(Asn1Error::MalformedValue)
+            failure(CertificatePolicies::new(vec![])),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         for wire in [
             &b"\x30\x00"[..],
             b"\x30\x10\x30\x06\x06\x04\x55\x1d\x20\x00\x30\x06\x06\x04\x55\x1d\x20\x00",
         ] {
             assert!(matches!(
-                CertificatePolicies::decode(wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(CertificatePolicies::decode(
+                    wire,
+                    &DecodingOptions::default()
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
     }

@@ -7,13 +7,13 @@
 //! The cRLDistributionPoints and freshestCRL extensions share this syntax.
 //! The surrounding extension OID determines whether the locations provide
 //! complete CRLs or delta CRLs.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-use core::fmt;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::crl::DistributionPoint;
@@ -35,7 +35,7 @@ use crate::crl::DistributionPoint;
 /// ])?;
 /// let der = points.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(CrlDistributionPoints::decode_der(&der, &DecodingOptions::default())?.1, points);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct CrlDistributionPoints {
@@ -44,9 +44,9 @@ pub struct CrlDistributionPoints {
 
 impl CrlDistributionPoints {
     /// Creates a list. An empty list returns [`Asn1Error::MalformedValue`].
-    pub fn new(points: Vec<DistributionPoint>) -> Result<Self, Asn1Error> {
+    pub fn new(points: Vec<DistributionPoint>) -> io::Result<Self> {
         if points.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             points: Asn1SequenceOf::new(points),
@@ -73,20 +73,24 @@ impl fmt::Display for CrlDistributionPoints {
 }
 
 impl DecodeContent for CrlDistributionPoints {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let points = Asn1SequenceOf::<DistributionPoint>::decode_content(value, context)?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let points =
+            Asn1SequenceOf::<DistributionPoint>::decode_content_from_reader(reader, context)?;
         Self::new(points.into_elements())
     }
 }
 
 impl DecodeInner for CrlDistributionPoints {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
@@ -97,30 +101,38 @@ impl Tagged for CrlDistributionPoints {
 }
 
 impl EncodeContent for CrlDistributionPoints {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.points.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.points.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.points.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for CrlDistributionPoints {}
 
 impl Encode for CrlDistributionPoints {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::ToString, vec, vec::Vec};
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -168,19 +180,25 @@ mod tests {
     #[test]
     fn empty_lists_and_invalid_members_are_rejected() {
         assert!(matches!(
-            CrlDistributionPoints::new(Vec::new()),
-            Err(Asn1Error::MalformedValue)
+            failure(CrlDistributionPoints::new(Vec::new())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         for wire in [&b"\x30\x00"[..], b"\x30\x02\x30\x00"] {
             assert!(matches!(
-                CrlDistributionPoints::decode(wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(CrlDistributionPoints::decode(
+                    wire,
+                    &DecodingOptions::default()
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
         for wire in [&b"\x31\x00"[..], b"\x30\x05\xa0\x03\x82\x01a"] {
             assert!(matches!(
-                CrlDistributionPoints::decode(wire, &DecodingOptions::default()),
-                Err(Asn1Error::UnexpectedTag)
+                failure(CrlDistributionPoints::decode(
+                    wire,
+                    &DecodingOptions::default()
+                )),
+                Err(Failure::Asn1(Asn1Error::UnexpectedTag))
             ));
         }
     }

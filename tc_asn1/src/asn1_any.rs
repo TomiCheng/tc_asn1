@@ -1,41 +1,13 @@
-//! An element kept as its octets: the ANY of a schema, and the way to
-//! carry a value this crate does not interpret.
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-
-use crate::traits::encode::{len_octets, write_len};
+use crate::decoding::{check_der_header, tag_len};
+use crate::traits::encode_tagged::length_octets;
 use crate::{
-    Asn1Error, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
-    EncodingOptions,
+    Asn1Length, Asn1Reader, Asn1Ref, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Kind,
 };
 
-/// One complete TLV, stored byte for byte.
-///
-/// Decoding checks only the structure and keeps the octets, so a BER
-/// original stays BER when written again under DER rules: the type is
-/// for passing an element through unchanged, an extension value or an
-/// unknown parameter, not for producing canonical output. Equality is by
-/// the octets.
-///
-/// # Examples
-///
-/// ```
-/// use tc_asn1::{Asn1Any, Asn1Error, Asn1Integer, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions};
-///
-/// // An indefinite-length SEQUENCE, kept as found and written back as found.
-/// let ber = [0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00];
-/// let (used, any) = Asn1Any::decode(&ber, &DecodingOptions::default())?;
-/// assert_eq!((used, any.raw()), (7, &ber[..]));
-/// assert_eq!(any.encode_to_vec(&EncodingOptions::DER)?, ber);
-///
-/// // The structure is still there to be read.
-/// let mut context = DecodingContext::new(DecodingOptions::default());
-/// let element = any.as_ref();
-/// assert_eq!(element.eoc(), [0x00, 0x00]);
-/// let inner: Asn1Integer = element.children(&mut context)?.get()?;
-/// assert_eq!(inner, Asn1Integer::from(1));
-/// # Ok::<(), Asn1Error>(())
-/// ```
+/// One complete TLV kept as read, written back octet for octet.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Any {
     raw: Vec<u8>,
@@ -50,17 +22,19 @@ impl Asn1Any {
     /// `tag` must be a complete identifier, e.g. `tag::TELETEX_STRING`.
     /// Variable time: branches only on the lengths.
     pub fn primitive(tag: &[u8], value: &[u8]) -> Self {
+        let mut writer = Asn1Writer::new(Vec::new());
+        writer
+            .primitive(tag, Asn1Length::Definite(value.len() as u64))
+            .and_then(|()| writer.value(value))
+            .expect("a primitive tag");
+        let raw = writer.into_inner();
         let length_offset = tag.len();
-        let value_offset = length_offset + len_octets(value.len());
-        let mut raw = alloc::vec![0; value_offset + value.len()];
-        raw[..length_offset].copy_from_slice(tag);
-        write_len(value.len(), &mut raw[length_offset..]);
-        raw[value_offset..].copy_from_slice(value);
+        let value_offset = length_offset + length_octets(value.len() as u64) as usize;
         Self {
+            eoc_offset: raw.len(),
             raw,
             length_offset,
             value_offset,
-            eoc_offset: value_offset + value.len(),
         }
     }
 
@@ -69,8 +43,20 @@ impl Asn1Any {
         &self.raw
     }
 
-    /// The stored element split into its parts, to read its tag and
-    /// contents or walk its children.
+    pub(crate) fn tag(&self) -> &[u8] {
+        &self.raw[..self.length_offset]
+    }
+
+    pub(crate) fn is_constructed(&self) -> bool {
+        self.raw[0] & 0x20 != 0
+    }
+
+    pub(crate) fn value(&self) -> &[u8] {
+        &self.raw[self.value_offset..self.eoc_offset]
+    }
+
+    /// The stored element split into its parts, without parsing it again; walk
+    /// its children through [`Asn1Ref::children`].
     pub fn as_ref(&self) -> Asn1Ref<'_> {
         Asn1Ref::from_validated_parts(
             &self.raw,
@@ -93,80 +79,143 @@ impl From<&Asn1Ref<'_>> for Asn1Any {
     }
 }
 
-/// Walks every nested element so that, under DER, each one goes through
-/// `Asn1Ref::parse`'s identifier and length checks. Contents rules that need
-/// the type (BOOLEAN FF, BIT STRING unused bits, SET order) are not checked
-/// here; Asn1Object covers those. Variable time: branches only on the structure.
-fn walk(element: &Asn1Ref<'_>, context: &mut DecodingContext) -> Result<(), Asn1Error> {
-    if !element.is_constructed() {
-        return Ok(());
+// Appends the node the reader is on, header included, to raw; under DER also checks the header
+fn append_header<R: Read>(
+    reader: &Asn1Reader<R>,
+    context: &DecodingContext,
+    raw: &mut Vec<u8>,
+) -> io::Result<()> {
+    if context.is_der() {
+        check_der_header(reader)?;
     }
-    let mut children = element.children(context)?;
-    while let Some(child) = children.next() {
-        walk(&child?, children.context())?;
+    raw.extend_from_slice(reader.header());
+    Ok(())
+}
+
+pub(crate) fn append_value<R: Read>(
+    reader: &mut Asn1Reader<R>,
+    raw: &mut Vec<u8>,
+) -> io::Result<()> {
+    let Some(Asn1Length::Definite(len)) = reader.length() else {
+        unreachable!("a primitive node has a definite length");
+    };
+    let start = raw.len();
+    let len = usize::try_from(len)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "value too long"))?;
+    raw.resize(start + len, 0);
+    let mut filled = start;
+    while filled < raw.len() {
+        let count = reader.value(&mut raw[filled..])?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "part of the value was already read",
+            ));
+        }
+        filled += count;
     }
     Ok(())
 }
 
 impl DecodeInner for Asn1Any {
-    /// Any element at all. Under DER every nested identifier and length is
-    /// checked, but not the contents rules that need the type.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        if context.is_der() {
-            walk(&element, context)?;
+    ) -> io::Result<Self> {
+        let Some(kind) = reader.kind() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "decode_inner_from_reader only after read gives Begin or Primitive",
+            ));
+        };
+        let mut raw = Vec::new();
+        append_header(reader, context, &mut raw)?;
+        let length_offset = tag_len(&raw);
+        let value_offset = raw.len();
+        if kind == Kind::Primitive {
+            append_value(reader, &mut raw)?;
+            return Ok(Self {
+                eoc_offset: raw.len(),
+                raw,
+                length_offset,
+                value_offset,
+            });
         }
-        Ok((element.total_len(), Self::from(&element)))
+
+        // Each level records whether its length is indefinite, so End puts back 00 00
+        let mut indefinite = vec![reader.length() == Some(Asn1Length::Indefinite)];
+        let mut eoc_offset = 0;
+        while let Some(outer) = indefinite.last().copied() {
+            match reader.read()? {
+                Some(Kind::End) => {
+                    indefinite.pop();
+                    if indefinite.is_empty() {
+                        eoc_offset = raw.len();
+                    }
+                    if outer {
+                        raw.extend_from_slice(&[0x00, 0x00]);
+                    }
+                }
+                Some(Kind::Begin) => {
+                    append_header(reader, context, &mut raw)?;
+                    indefinite.push(reader.length() == Some(Asn1Length::Indefinite));
+                }
+                Some(Kind::Primitive) => {
+                    append_header(reader, context, &mut raw)?;
+                    append_value(reader, &mut raw)?;
+                }
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
+            }
+        }
+        Ok(Self {
+            raw,
+            length_offset,
+            value_offset,
+            eoc_offset,
+        })
     }
 }
 
 impl Decode for Asn1Any {}
 
+// Under another tag (IMPLICIT) only the contents are kept, with a definite length
 impl EncodeContent for Asn1Any {
-    /// The stored contents octets, whatever the rules.
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        self.as_ref().value().len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        if self.is_constructed() {
+            out.raw(self.value())
+        } else {
+            out.value(self.value())
+        }
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let value = self.as_ref().value();
-        let out = out
-            .get_mut(..value.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out.copy_from_slice(value);
-        Ok(value.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.value().len() as u64
     }
 }
 
-/// Under another identifier (IMPLICIT tagging) the contents are re-wrapped with
-/// the default header, so an indefinite-length original becomes definite there.
 impl EncodeTagged for Asn1Any {}
 
 impl Encode for Asn1Any {
-    /// Writes the stored TLV byte for byte, whatever the rules: this type keeps
-    /// what was decoded, so a BER original stays BER under DER rules.
-    fn encoded_len(&self, _: &EncodingOptions) -> usize {
-        self.raw.len()
+    fn encoded_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.raw.len() as u64
     }
 
-    fn encode(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..self.raw.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out.copy_from_slice(&self.raw);
-        Ok(self.raw.len())
+    fn encode_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.raw(&self.raw)
     }
 }
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1Any {
-    /// Wipes the length, contents and end-of-contents octets, keeping the
-    /// identifier, and leaves the same tag with empty contents.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
+    // Only the tag is kept, with length 0: still a valid TLV
     fn zeroize(&mut self) {
         let tag_len = self.length_offset;
         self.raw.truncate(tag_len);
@@ -179,13 +228,36 @@ impl tc_zeroize::Zeroize for Asn1Any {
 
 #[cfg(test)]
 mod tests {
-    use super::Asn1Any;
-    use crate::{
-        Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions, EncodingType, Implicit, tag,
-    };
+    use super::*;
+    use crate::asn1_error::{Asn1Error, asn1_result};
+    use crate::{DecodingOptions, EncodingType, tag};
 
     fn der() -> EncodingOptions {
         EncodingOptions::DER
+    }
+
+    #[test]
+    fn as_ref_and_from_a_ref_keep_the_same_parts() {
+        // [0] indefinite { INTEGER 5, NULL }, followed by one more octet
+        let wire = [0xA0, 0x80, 0x02, 0x01, 0x05, 0x05, 0x00, 0x00, 0x00, 0xFF];
+        let options = DecodingOptions::default();
+        let (_, any) = Asn1Any::decode(&wire, &options).unwrap();
+        let element = any.as_ref();
+        assert_eq!(element.raw(), &wire[..9]);
+        assert_eq!(element.tag(), [0xA0]);
+        assert_eq!(element.value(), &wire[2..7]);
+        assert_eq!(element.eoc(), [0x00, 0x00]);
+
+        let mut context = DecodingContext::new(options);
+        let tags: Vec<_> = element
+            .children(&mut context)
+            .unwrap()
+            .map(|child| child.unwrap().tag().to_vec())
+            .collect();
+        assert_eq!(tags, [[0x02], [0x05]]);
+
+        let parsed = Asn1Ref::parse(&wire, &mut context).unwrap();
+        assert_eq!(Asn1Any::from(&parsed), any);
     }
 
     fn options() -> DecodingOptions {
@@ -196,12 +268,13 @@ mod tests {
     fn primitive_builds_a_definite_length_tlv() {
         let teletex = Asn1Any::primitive(tag::TELETEX_STRING, b"abc");
         assert_eq!(teletex.raw(), b"\x14\x03abc");
-        assert_eq!(teletex.as_ref().value(), b"abc");
+        assert_eq!(teletex.value(), b"abc");
         assert_eq!(teletex.encode_to_vec(&der()).unwrap(), b"\x14\x03abc");
 
         let long = Asn1Any::primitive(tag::OCTET_STRING, &[0xAA; 200]);
         assert_eq!(long.raw()[..3], [0x04, 0x81, 0xC8]);
         assert_eq!(long.raw().len(), 203);
+        assert_eq!(long.value(), [0xAA; 200]);
     }
 
     #[test]
@@ -209,13 +282,24 @@ mod tests {
         let ber = [0x30, 0x80, 0x02, 0x81, 0x01, 0x01, 0x00, 0x00];
         let (used, any) = Asn1Any::decode(&ber, &options()).unwrap();
         assert_eq!(used, 8);
+        assert_eq!(any.raw(), ber);
+        assert_eq!(any.value(), [0x02, 0x81, 0x01, 0x01]);
         for rules in [EncodingType::Der, EncodingType::Cer] {
             assert_eq!(
                 any.encode_to_vec(&EncodingOptions::new(rules)).unwrap(),
                 ber
             );
         }
-        assert_eq!(any, Asn1Any::from(&any.as_ref()));
+    }
+
+    #[test]
+    fn nested_indefinite_lengths_keep_every_end_of_contents() {
+        let ber = [
+            0x30, 0x80, 0xA0, 0x80, 0x05, 0x00, 0x00, 0x00, 0x04, 0x01, 0xAA, 0x00, 0x00,
+        ];
+        let (used, any) = Asn1Any::decode(&ber, &options()).unwrap();
+        assert_eq!((used, any.raw()), (ber.len(), &ber[..]));
+        assert_eq!(any.value(), &ber[2..11]);
     }
 
     #[test]
@@ -223,20 +307,52 @@ mod tests {
         let nested_non_minimal = [0x30, 0x04, 0x02, 0x81, 0x01, 0x01];
         assert!(Asn1Any::decode(&nested_non_minimal, &options()).is_ok());
         assert!(matches!(
-            Asn1Any::decode_der(&nested_non_minimal, &options()),
+            asn1_result(Asn1Any::decode_der(&nested_non_minimal, &options())),
             Err(Asn1Error::NotDer)
         ));
-        // a contents rule is not: BOOLEAN 01 passes as Any
+        // Contents rules are not checked: BOOLEAN 01 passes as an Any
         assert!(Asn1Any::decode_der(&[0x01, 0x01, 0x01], &options()).is_ok());
+        // A known universal tag in the wrong form
+        assert!(matches!(
+            asn1_result(Asn1Any::decode_der(&[0x24, 0x02, 0x04, 0x00], &options())),
+            Err(Asn1Error::NotDer)
+        ));
+        assert!(Asn1Any::decode(&[0x24, 0x02, 0x04, 0x00], &options()).is_ok());
     }
 
     #[test]
     fn under_another_tag_the_contents_are_rewrapped_with_a_definite_length() {
         let (_, any) =
             Asn1Any::decode(&[0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00], &options()).unwrap();
-        assert_eq!(
-            Implicit::new(&[0xA1], &any).encode_to_vec(&der()).unwrap(),
-            [0xA1, 0x03, 0x02, 0x01, 0x01]
-        );
+        let mut writer = Asn1Writer::new(Vec::new());
+        any.encode_tagged_to_writer(&[0xA1], &der(), &mut writer)
+            .unwrap();
+        assert_eq!(writer.into_inner(), [0xA1, 0x03, 0x02, 0x01, 0x01]);
+
+        let mut writer = Asn1Writer::new(Vec::new());
+        Asn1Any::primitive(tag::OCTET_STRING, b"ab")
+            .encode_tagged_to_writer(&[0x80], &der(), &mut writer)
+            .unwrap();
+        assert_eq!(writer.into_inner(), [0x80, 0x02, b'a', b'b']);
+    }
+
+    #[test]
+    fn inside_a_sequence_the_raw_bytes_count_toward_the_outer_length() {
+        let any = Asn1Any::primitive(tag::NULL, &[]);
+        let mut writer = Asn1Writer::new(Vec::new());
+        writer.begin(&[0x30], Asn1Length::Definite(2)).unwrap();
+        any.encode_to_writer(&der(), &mut writer).unwrap();
+        writer.end().unwrap();
+        assert_eq!(writer.into_inner(), [0x30, 0x02, 0x05, 0x00]);
+
+        let mut writer = Asn1Writer::new(Vec::new());
+        writer.begin(&[0x30], Asn1Length::Definite(1)).unwrap();
+        assert!(any.encode_to_writer(&der(), &mut writer).is_err());
+    }
+
+    #[test]
+    fn truncated_input_is_refused() {
+        let error = Asn1Any::decode(&[0x30, 0x80, 0x05, 0x00], &options()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
     }
 }

@@ -21,9 +21,8 @@
 //! decoded as DER and classified like a decoded one. Every syntax error is
 //! `MalformedValue`.
 
-use alloc::string::String;
-use alloc::vec::Vec;
-use core::str::FromStr;
+use std::io;
+use std::str::FromStr;
 
 use tc_asn1::{
     Asn1Error, Asn1GeneralizedTime, Asn1Ia5String, Asn1Object, Asn1Oid, Decode, DecodeContent,
@@ -36,10 +35,10 @@ use crate::{
 };
 
 impl FromStr for Name {
-    type Err = Asn1Error;
+    type Err = io::Error;
 
     /// Variable time; for public values.
-    fn from_str(text: &str) -> Result<Self, Asn1Error> {
+    fn from_str(text: &str) -> io::Result<Self> {
         // Only leading whitespace can be dropped here: a trailing escaped
         // space belongs to the last value.
         let mut rest = text.trim_start();
@@ -53,7 +52,7 @@ impl FromStr for Name {
             attributes.push(attribute);
             rest = after;
             if separator != Some('+') {
-                rdns.push(RelativeDistinguishedName::new(core::mem::take(
+                rdns.push(RelativeDistinguishedName::new(std::mem::take(
                     &mut attributes,
                 ))?);
             }
@@ -67,7 +66,7 @@ impl FromStr for Name {
 }
 
 /// One `type=value`, the separator that ended it and what follows it.
-fn parse_attribute(text: &str) -> Result<(AttributeTypeAndValue, Option<char>, &str), Asn1Error> {
+fn parse_attribute(text: &str) -> io::Result<(AttributeTypeAndValue, Option<char>, &str)> {
     let (type_text, rest) = text.split_once('=').ok_or(Asn1Error::MalformedValue)?;
     let attribute_type = parse_type(type_text.trim())?;
     let (raw, separator, rest) = parse_value(rest)?;
@@ -75,7 +74,7 @@ fn parse_attribute(text: &str) -> Result<(AttributeTypeAndValue, Option<char>, &
         Raw::Der(der) => {
             let (used, value) = AttributeValue::decode_der(&der, &DecodingOptions::default())?;
             if used != der.len() {
-                return Err(Asn1Error::TrailingData);
+                return Err(Asn1Error::MalformedValue.into());
             }
             value
         }
@@ -89,7 +88,7 @@ fn parse_attribute(text: &str) -> Result<(AttributeTypeAndValue, Option<char>, &
 }
 
 /// A text value in the syntax its type declares.
-fn text_value(attribute_type: &Asn1Oid, text: &str) -> Result<AttributeValue, Asn1Error> {
+fn text_value(attribute_type: &Asn1Oid, text: &str) -> io::Result<AttributeValue> {
     Ok(match AttributeType::from_oid(attribute_type) {
         Some(AttributeType::DOMAIN_COMPONENT | AttributeType::EMAIL_ADDRESS) => {
             Asn1Ia5String::new(text)?.into()
@@ -106,7 +105,7 @@ fn text_value(attribute_type: &Asn1Oid, text: &str) -> Result<AttributeValue, As
         ) => match DirectoryString::new(text)? {
             // `new` falls back to UTF8String, which these types do not allow.
             printable @ DirectoryString::PrintableString(_) => printable.into(),
-            _ => return Err(Asn1Error::MalformedValue),
+            _ => return Err(Asn1Error::MalformedValue.into()),
         },
         Some(AttributeType::DATE_OF_BIRTH) => {
             // The contents octets of a GeneralizedTime are its text.
@@ -115,13 +114,13 @@ fn text_value(attribute_type: &Asn1Oid, text: &str) -> Result<AttributeValue, As
             Asn1Object::from(time).into()
         }
         Some(AttributeType::X500_UNIQUE_IDENTIFIER | AttributeType::POSTAL_ADDRESS) => {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         _ => DirectoryString::new(text)?.into(),
     })
 }
 
-fn parse_type(text: &str) -> Result<Asn1Oid, Asn1Error> {
+fn parse_type(text: &str) -> io::Result<Asn1Oid> {
     if let Some(known) = AttributeType::from_short_name(text) {
         return Ok(known.oid());
     }
@@ -139,7 +138,7 @@ enum Raw {
 
 /// The value up to an unescaped `,` or `+`, with escapes resolved. Leading
 /// whitespace and unescaped trailing whitespace are dropped.
-fn parse_value(text: &str) -> Result<(Raw, Option<char>, &str), Asn1Error> {
+fn parse_value(text: &str) -> io::Result<(Raw, Option<char>, &str)> {
     let text = text.trim_start();
     if let Some(hex) = text.strip_prefix('#') {
         let end = hex.find([',', '+']).unwrap_or(hex.len());
@@ -166,7 +165,7 @@ fn parse_value(text: &str) -> Result<(Raw, Option<char>, &str), Asn1Error> {
                 } else {
                     let (_, special) = chars.next().ok_or(Asn1Error::MalformedValue)?;
                     if !" \"#+,;<=>\\".contains(special) {
-                        return Err(Asn1Error::MalformedValue);
+                        return Err(Asn1Error::MalformedValue.into());
                     }
                     push_char(&mut bytes, special);
                 }
@@ -182,7 +181,7 @@ fn parse_value(text: &str) -> Result<(Raw, Option<char>, &str), Asn1Error> {
                 end = i;
                 break;
             }
-            '"' => return Err(Asn1Error::MalformedValue),
+            '"' => return Err(Asn1Error::MalformedValue.into()),
             _ => {
                 push_char(&mut bytes, c);
                 if !c.is_whitespace() {
@@ -192,7 +191,7 @@ fn parse_value(text: &str) -> Result<(Raw, Option<char>, &str), Asn1Error> {
         }
     }
     if !closed {
-        return Err(Asn1Error::MalformedValue);
+        return Err(Asn1Error::MalformedValue.into());
     }
     bytes.truncate(keep);
     let value = String::from_utf8(bytes).map_err(|_| Asn1Error::MalformedValue)?;
@@ -201,12 +200,12 @@ fn parse_value(text: &str) -> Result<(Raw, Option<char>, &str), Asn1Error> {
 }
 
 /// What may follow a value: nothing, or a separator and the next attribute.
-fn after_value(text: &str) -> Result<(Option<char>, &str), Asn1Error> {
+fn after_value(text: &str) -> io::Result<(Option<char>, &str)> {
     let text = text.trim_start();
     match text.chars().next() {
         None => Ok((None, text)),
         Some(c @ (',' | '+')) => Ok((Some(c), &text[1..])),
-        Some(_) => Err(Asn1Error::MalformedValue),
+        Some(_) => Err(Asn1Error::MalformedValue.into()),
     }
 }
 
@@ -224,21 +223,18 @@ fn hex_pair(text: &str) -> Option<u8> {
     }
 }
 
-fn decode_hex(text: &str) -> Result<Vec<u8>, Asn1Error> {
+fn decode_hex(text: &str) -> io::Result<Vec<u8>> {
     if text.is_empty() || text.len() % 2 != 0 {
-        return Err(Asn1Error::MalformedValue);
+        return Err(Asn1Error::MalformedValue.into());
     }
     (0..text.len())
         .step_by(2)
-        .map(|i| hex_pair(&text[i..]).ok_or(Asn1Error::MalformedValue))
+        .map(|i| hex_pair(&text[i..]).ok_or_else(|| Asn1Error::MalformedValue.into()))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
-
     use tc_asn1::{
         Asn1Error, Asn1GeneralizedTime, Asn1Ia5String, Asn1Integer, Asn1Object, NamedOid,
     };
@@ -378,7 +374,10 @@ mod tests {
         // A DirectoryString type falls back to UTF8String; these do not.
         for s in ["C=T\u{e9}", "serialNumber=a@b", "gender="] {
             assert!(
-                matches!(s.parse::<Name>(), Err(Asn1Error::MalformedValue)),
+                matches!(
+                    crate::test_util::asn1(s.parse::<Name>()),
+                    Err(Asn1Error::MalformedValue)
+                ),
                 "{s}"
             );
         }
@@ -399,7 +398,10 @@ mod tests {
         assert_eq!(parse(&printed), name);
         for s in ["dateOfBirth=1980-01-01", "dateOfBirth=19800101"] {
             assert!(
-                matches!(s.parse::<Name>(), Err(Asn1Error::MalformedValue)),
+                matches!(
+                    crate::test_util::asn1(s.parse::<Name>()),
+                    Err(Asn1Error::MalformedValue)
+                ),
                 "{s}"
             );
         }
@@ -409,7 +411,10 @@ mod tests {
     fn types_without_a_text_form_accept_only_the_hash_form() {
         for s in ["x500UniqueIdentifier=abc", "postalAddress=1 Main St"] {
             assert!(
-                matches!(s.parse::<Name>(), Err(Asn1Error::MalformedValue)),
+                matches!(
+                    crate::test_util::asn1(s.parse::<Name>()),
+                    Err(Asn1Error::MalformedValue)
+                ),
                 "{s}"
             );
         }
@@ -444,13 +449,14 @@ mod tests {
             "CN=\\FF",        // not UTF-8
             "DC=caf\u{e9}",   // not IA5
         ] {
+            // Truncated DER ends early; every other case is MalformedValue
+            let error = s.parse::<Name>().unwrap_err();
             assert!(
-                matches!(
-                    s.parse::<Name>(),
-                    Err(Asn1Error::MalformedValue)
-                        | Err(Asn1Error::TrailingData)
-                        | Err(Asn1Error::Truncated)
-                ),
+                error.kind() == std::io::ErrorKind::UnexpectedEof
+                    || matches!(
+                        crate::test_util::asn1(Err::<(), _>(error)),
+                        Err(Asn1Error::MalformedValue)
+                    ),
                 "{s}"
             );
         }

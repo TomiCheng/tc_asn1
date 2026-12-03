@@ -25,11 +25,12 @@
 //! URI, belongs to the validator; the length of an iPAddress depends on the
 //! extension (4 or 16 octets in subjectAltName, address and mask in
 //! nameConstraints) and is checked there.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Ia5String, Asn1Object, Asn1OctetString, Asn1Oid, Asn1Ref, Decode, DecodeContent,
+    Asn1Error, Asn1Ia5String, Asn1Object, Asn1OctetString, Asn1Oid, Asn1Reader, Asn1Writer, Decode,
     DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions,
 };
 use tc_asn1_x500::Name;
@@ -46,7 +47,6 @@ use crate::name::{EdiPartyName, OtherName, ip_text};
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::Asn1Error;
 /// use tc_asn1_x509::name::GeneralName;
 ///
 /// let host = GeneralName::dns_name("www.example.com")?;
@@ -54,7 +54,7 @@ use crate::name::{EdiPartyName, OtherName, ip_text};
 ///
 /// let dir = GeneralName::DirectoryName("CN=Alice".parse()?);
 /// assert_eq!(dir.to_string(), "DirName:CN=Alice");
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -83,18 +83,18 @@ pub enum GeneralName {
 
 impl GeneralName {
     /// An rfc822Name; anything outside ASCII is `MalformedValue`.
-    pub fn rfc822_name(text: &str) -> Result<Self, Asn1Error> {
+    pub fn rfc822_name(text: &str) -> io::Result<Self> {
         Asn1Ia5String::new(text).map(Self::Rfc822Name)
     }
 
     /// A dNSName; anything outside ASCII is `MalformedValue`.
-    pub fn dns_name(text: &str) -> Result<Self, Asn1Error> {
+    pub fn dns_name(text: &str) -> io::Result<Self> {
         Asn1Ia5String::new(text).map(Self::DnsName)
     }
 
     /// A uniformResourceIdentifier; anything outside ASCII is
     /// `MalformedValue`.
-    pub fn uri(text: &str) -> Result<Self, Asn1Error> {
+    pub fn uri(text: &str) -> io::Result<Self> {
         Asn1Ia5String::new(text).map(Self::Uri)
     }
 
@@ -109,10 +109,10 @@ impl GeneralName {
     /// optionally followed by `/` and a mask written as an address or a
     /// prefix length. Anything else is `MalformedValue`.
     /// Variable time: branches on the text, which is public.
-    pub fn ip_address_from_str(text: &str) -> Result<Self, Asn1Error> {
+    pub fn ip_address_from_str(text: &str) -> io::Result<Self> {
         ip_text::to_octets(text)
             .map(|octets| Self::ip_address(&octets))
-            .ok_or(Asn1Error::MalformedValue)
+            .ok_or_else(|| io::Error::from(Asn1Error::MalformedValue))
     }
 
     /// The context tag this variant is written under.
@@ -195,29 +195,23 @@ impl DecodeInner for GeneralName {
     /// wrapper, `[3]` is kept as a tree.
     /// Any other identifier, a universal one included, is `UnexpectedTag`.
     /// Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        let value = match element.tag() {
-            [0xA0] => Self::OtherName(OtherName::decode_content(element.value(), context)?),
-            [0x81] => Self::Rfc822Name(Asn1Ia5String::decode_content(element.value(), context)?),
-            [0x82] => Self::DnsName(Asn1Ia5String::decode_content(element.value(), context)?),
-            [0xA3] => Self::X400Address(element.decode_as(context)?),
-            [0xA4] => {
-                let mut inner = element.children(context)?;
-                let name = inner.get()?;
-                inner.end()?;
-                Self::DirectoryName(name)
-            }
-            [0xA5] => Self::EdiPartyName(EdiPartyName::decode_content(element.value(), context)?),
-            [0x86] => Self::Uri(Asn1Ia5String::decode_content(element.value(), context)?),
-            [0x87] => Self::IpAddress(Asn1OctetString::decode_content(element.value(), context)?),
-            [0x88] => Self::RegisteredId(Asn1Oid::decode_content(element.value(), context)?),
-            _ => return Err(Asn1Error::UnexpectedTag),
+    ) -> io::Result<Self> {
+        let value = match reader.tag() {
+            [0xA0] => Self::OtherName(reader.decode_contents(context)?),
+            [0x81] => Self::Rfc822Name(reader.decode_contents(context)?),
+            [0x82] => Self::DnsName(reader.decode_contents(context)?),
+            [0xA3] => Self::X400Address(DecodeInner::decode_inner_from_reader(reader, context)?),
+            [0xA4] => Self::DirectoryName(reader.decode_explicit(context)?),
+            [0xA5] => Self::EdiPartyName(reader.decode_contents(context)?),
+            [0x86] => Self::Uri(reader.decode_contents(context)?),
+            [0x87] => Self::IpAddress(reader.decode_contents(context)?),
+            [0x88] => Self::RegisteredId(reader.decode_contents(context)?),
+            _ => return Err(Asn1Error::UnexpectedTag.into()),
         };
-        Ok((element.total_len(), value))
+        Ok(value)
     }
 }
 
@@ -226,7 +220,7 @@ impl Decode for GeneralName {}
 impl EncodeContent for GeneralName {
     /// The contents under the variant's tag: the inner value's own contents
     /// for the implicit alternatives, the whole Name TLV for `directoryName`.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::OtherName(inner) => inner.content_len(rules),
             Self::Rfc822Name(inner) | Self::DnsName(inner) | Self::Uri(inner) => {
@@ -240,17 +234,21 @@ impl EncodeContent for GeneralName {
         }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::OtherName(inner) => inner.encode_content(rules, out),
+            Self::OtherName(inner) => inner.encode_content_to_writer(rules, out),
             Self::Rfc822Name(inner) | Self::DnsName(inner) | Self::Uri(inner) => {
-                inner.encode_content(rules, out)
+                inner.encode_content_to_writer(rules, out)
             }
-            Self::X400Address(inner) => inner.encode_content(rules, out),
-            Self::DirectoryName(inner) => inner.encode(rules, out),
-            Self::EdiPartyName(inner) => inner.encode_content(rules, out),
-            Self::IpAddress(inner) => inner.encode_content(rules, out),
-            Self::RegisteredId(inner) => inner.encode_content(rules, out),
+            Self::X400Address(inner) => inner.encode_content_to_writer(rules, out),
+            Self::DirectoryName(inner) => inner.encode_to_writer(rules, out),
+            Self::EdiPartyName(inner) => inner.encode_content_to_writer(rules, out),
+            Self::IpAddress(inner) => inner.encode_content_to_writer(rules, out),
+            Self::RegisteredId(inner) => inner.encode_content_to_writer(rules, out),
         }
     }
 }
@@ -258,19 +256,22 @@ impl EncodeContent for GeneralName {
 impl EncodeTagged for GeneralName {}
 
 impl Encode for GeneralName {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(self.tag(), rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(self.tag(), rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(self.tag(), rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1Error, Asn1Object, Asn1Oid, Asn1Utf8String, Decode, DecodingOptions, Encode,
@@ -326,8 +327,8 @@ mod tests {
             assert_eq!(name.to_string(), text);
         }
         assert!(matches!(
-            GeneralName::dns_name("caf\u{e9}.tw"),
-            Err(Asn1Error::MalformedValue)
+            failure(GeneralName::dns_name("caf\u{e9}.tw")),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
@@ -465,7 +466,7 @@ mod tests {
     fn ip_address_text_round_trips_through_display_and_rejects_anything_else() {
         for text in ["10.0.0.0/255.0.0.0", "2001:db8:0:0:0:0:0:1"] {
             let name = GeneralName::ip_address_from_str(text).unwrap();
-            assert_eq!(name.to_string(), alloc::format!("IP:{text}"));
+            assert_eq!(name.to_string(), std::format!("IP:{text}"));
         }
         // BC reads a mask of "::" as a prefix length and throws; it is mask zero here.
         let name = GeneralName::ip_address_from_str("2001:db8::/::").unwrap();
@@ -481,8 +482,8 @@ mod tests {
             "g::1",
         ] {
             assert_eq!(
-                GeneralName::ip_address_from_str(invalid),
-                Err(Asn1Error::MalformedValue),
+                failure(GeneralName::ip_address_from_str(invalid)),
+                Err(Failure::Asn1(Asn1Error::MalformedValue)),
                 "{invalid}"
             );
         }
@@ -498,8 +499,8 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    GeneralName::decode(wire, &options()),
-                    Err(Asn1Error::UnexpectedTag)
+                    failure(GeneralName::decode(wire, &options())),
+                    Err(Failure::Asn1(Asn1Error::UnexpectedTag))
                 ),
                 "{wire:02X?}"
             );

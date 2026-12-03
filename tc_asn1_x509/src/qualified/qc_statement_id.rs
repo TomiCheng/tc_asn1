@@ -18,7 +18,7 @@ use tc_asn1::{Asn1Oid, NamedOid};
 ///     QcStatementId::from_oid(&"1.3.6.1.5.5.7.11.2".parse()?),
 ///     Some(QcStatementId::PKIX_QC_SYNTAX_V2)
 /// );
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct QcStatementId;
 
@@ -85,7 +85,6 @@ impl QcStatementId {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
 
     use super::QcStatementId;
 

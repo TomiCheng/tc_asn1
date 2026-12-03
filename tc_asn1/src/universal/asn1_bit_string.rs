@@ -1,24 +1,12 @@
-//! X.690 §8.6 BIT STRING, universal tag 3.
-//!
-//! The contents are one octet giving the number of unused bits in the last
-//! data octet (0 to 7, and 0 when there is no data) followed by the bits
-//! packed most significant first. DER (§11.2.1) requires the unused bits to
-//! be zero; this type always writes them so and rejects set unused bits
-//! when the DER rules are on. The further DER rule for a named bit list,
-//! dropping trailing zero bits (§11.2.2), is the named type's business,
-//! not this one's: a plain BIT STRING keeps its length.
-//!
-//! This type reads and writes the primitive form only; the constructed form
-//! BER allows and CER requires over 1000 octets is
-//! [`Asn1Constructed`](crate::Asn1Constructed) with tag `23`.
+use super::cer_common::check_cer_primitive;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-
-use super::cer_common::too_long_for_cer;
-use crate::traits::encode::default_encode;
+use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
+use crate::traits::encode_tagged::default_encode_tagged_to_writer;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// A bit string of any length, kept as packed octets plus the count of
@@ -31,7 +19,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1BitString, Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1BitString, Decode, DecodingOptions, Encode, EncodingOptions};
 ///
 /// // Three bits, 101: one data octet with five unused bits.
 /// let flags = Asn1BitString::from_bits(&[0b1010_0000], 3);
@@ -47,7 +35,7 @@ use crate::{
 /// // Whole octets have no unused bits.
 /// let key = Asn1BitString::from_bytes(&[0x12, 0x34]);
 /// assert_eq!((key.unused_bits(), key.bit_len()), (0, 16));
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1BitString {
@@ -108,43 +96,26 @@ fn mask_unused(bytes: &mut [u8], unused_bits: u8) {
     }
 }
 
-impl DecodeInner for Asn1BitString {
-    /// The primitive form only: the constructed tag `23` is
-    /// `UnexpectedTag` here.
-    fn decode_inner(
-        buff: &[u8],
-        context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
-    }
-}
-
-impl Decode for Asn1BitString {}
-impl Tagged for Asn1BitString {
-    const TAG: &'static [u8] = Self::TAG;
-}
-
 impl DecodeContent for Asn1BitString {
-    /// No octets at all, an unused-bit count over 7 or a nonzero count
-    /// with no data are `MalformedValue`. Set unused bits are cleared
-    /// under BER and `NotDer` under DER. Variable time: branches only on
-    /// the encoding structure.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
+    fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         let (unused_bits, data) = value.split_first().ok_or(Asn1Error::MalformedValue)?;
         if *unused_bits > 7 || (data.is_empty() && *unused_bits != 0) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         let mut bytes = data.to_vec();
         mask_unused(&mut bytes, *unused_bits);
         // X.690 §11.2.1: DER requires the unused bits to be zero.
         if context.is_der() && bytes.last() != data.last() {
-            return Err(Asn1Error::NotDer);
+            return Err(Asn1Error::NotDer.into());
         }
         Ok(Self {
             unused_bits: *unused_bits,
@@ -154,65 +125,49 @@ impl DecodeContent for Asn1BitString {
 }
 
 impl EncodeContent for Asn1BitString {
-    /// The primitive contents: unused-bit count followed by the data.
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        1 + self.bytes.len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(&[self.unused_bits])?;
+        out.value(&self.bytes)
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..1 + self.bytes.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out[0] = self.unused_bits;
-        out[1..].copy_from_slice(&self.bytes);
-        Ok(out.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        1 + self.bytes.len() as u64
     }
 }
 
 impl EncodeTagged for Asn1BitString {
-    /// Always primitive. Under CER contents over 1000 octets (the count
-    /// octet included) are [`Asn1Error::PrimitiveTooLong`]. Variable time:
-    /// branches only on the encoding structure.
-    fn encode_tagged(
+    fn encode_tagged_to_writer<W: Write>(
         &self,
         tag: &[u8],
         rules: &EncodingOptions,
-        out: &mut [u8],
-    ) -> Result<usize, Asn1Error> {
-        if too_long_for_cer(1 + self.bytes.len(), rules) {
-            return Err(Asn1Error::PrimitiveTooLong);
-        }
-        default_encode(self, tag, rules, out)
-    }
-}
-
-impl Encode for Asn1BitString {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.encoded_len_tagged(Self::TAG, rules)
-    }
-
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        check_cer_primitive(1 + self.bytes.len(), rules)?;
+        default_encode_tagged_to_writer(self, tag, rules, out)
     }
 }
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1BitString {
-    /// Wipes the octets and the unused-bit count and leaves the string empty.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         tc_zeroize::Zeroize::zeroize(&mut self.bytes);
         tc_zeroize::Zeroize::zeroize(&mut self.unused_bits);
     }
 }
 
+super::universal_type!(Asn1BitString);
+
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use crate::asn1_error::asn1_result;
 
     use super::Asn1BitString;
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn der() -> EncodingOptions {
         EncodingOptions::DER
@@ -295,7 +250,7 @@ mod tests {
             [0x03, 0x02, 0x05, 0xA0]
         );
         assert!(matches!(
-            Asn1BitString::decode_der(&wire, &options()),
+            asn1_result(Asn1BitString::decode_der(&wire, &options())),
             Err(Asn1Error::NotDer)
         ));
     }
@@ -308,7 +263,7 @@ mod tests {
             &[0x03, 0x01, 0x01],       // unused bits but no data octet
         ] {
             assert!(matches!(
-                Asn1BitString::decode(wire, &options()),
+                asn1_result(Asn1BitString::decode(wire, &options())),
                 Err(Asn1Error::MalformedValue)
             ));
         }
@@ -317,11 +272,14 @@ mod tests {
     #[test]
     fn the_constructed_form_and_other_tags_are_unexpected() {
         assert!(matches!(
-            Asn1BitString::decode(&[0x23, 0x03, 0x03, 0x01, 0x00], &options()),
+            asn1_result(Asn1BitString::decode(
+                &[0x23, 0x03, 0x03, 0x01, 0x00],
+                &options()
+            )),
             Err(Asn1Error::UnexpectedTag)
         ));
         assert!(matches!(
-            Asn1BitString::decode(&[0x04, 0x01, 0x00], &options()),
+            asn1_result(Asn1BitString::decode(&[0x04, 0x01, 0x00], &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }
@@ -335,7 +293,7 @@ mod tests {
                 .is_ok()
         );
         assert!(matches!(
-            Asn1BitString::from_bytes(&vec![0; 1000]).encode_to_vec(&cer),
+            asn1_result(Asn1BitString::from_bytes(&vec![0; 1000]).encode_to_vec(&cer)),
             Err(Asn1Error::PrimitiveTooLong)
         ));
         assert!(

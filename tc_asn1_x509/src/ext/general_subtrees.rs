@@ -7,13 +7,13 @@
 //! The permitted or the excluded name spaces of a name constraint, never
 //! empty. Inside `NameConstraints` the list sits under an IMPLICIT context
 //! tag, so it decodes from its contents alone.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-use core::fmt;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::ext::GeneralSubtree;
@@ -23,7 +23,7 @@ use crate::ext::GeneralSubtree;
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x509::{ext::{GeneralSubtree, GeneralSubtrees}, name::GeneralName};
 ///
 /// let subtrees = GeneralSubtrees::new(vec![
@@ -35,7 +35,7 @@ use crate::ext::GeneralSubtree;
 /// let der = subtrees.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = GeneralSubtrees::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back.subtrees().len(), 2);
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct GeneralSubtrees {
@@ -44,9 +44,9 @@ pub struct GeneralSubtrees {
 
 impl GeneralSubtrees {
     /// An empty list violates `SIZE (1..MAX)` and is `MalformedValue`.
-    pub fn new(subtrees: Vec<GeneralSubtree>) -> Result<Self, Asn1Error> {
+    pub fn new(subtrees: Vec<GeneralSubtree>) -> io::Result<Self> {
         if subtrees.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             subtrees: Asn1SequenceOf::new(subtrees),
@@ -73,21 +73,25 @@ impl fmt::Display for GeneralSubtrees {
 }
 
 impl DecodeContent for GeneralSubtrees {
+    const CONSTRUCTED: bool = true;
+
     /// The subtrees back to back; none is `MalformedValue`.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let subtrees = Asn1SequenceOf::<GeneralSubtree>::decode_content(value, context)?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let subtrees =
+            Asn1SequenceOf::<GeneralSubtree>::decode_content_from_reader(reader, context)?;
         Self::new(subtrees.into_elements())
     }
 }
 
 impl DecodeInner for GeneralSubtrees {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
@@ -98,31 +102,38 @@ impl Tagged for GeneralSubtrees {
 }
 
 impl EncodeContent for GeneralSubtrees {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.subtrees.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.subtrees.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.subtrees.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for GeneralSubtrees {}
 
 impl Encode for GeneralSubtrees {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -157,20 +168,20 @@ mod tests {
     #[test]
     fn an_empty_list_is_rejected_when_built_or_decoded() {
         assert!(matches!(
-            GeneralSubtrees::new(Vec::new()),
-            Err(Asn1Error::MalformedValue)
+            failure(GeneralSubtrees::new(Vec::new())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            GeneralSubtrees::decode(b"\x30\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(GeneralSubtrees::decode(b"\x30\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
     #[test]
     fn a_bare_name_among_the_subtrees_is_unexpected() {
         assert!(matches!(
-            GeneralSubtrees::decode(b"\x30\x06\x82\x04x.tw", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(GeneralSubtrees::decode(b"\x30\x06\x82\x04x.tw", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

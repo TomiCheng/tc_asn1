@@ -14,10 +14,13 @@
 //! At least one field must be present, otherwise `MalformedValue`.
 //! `NameRegistrationAuthorities` has the shape of [`GeneralNames`] and is
 //! kept as one.
+use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Oid, Asn1Ref, Children, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Error, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::name::GeneralNames;
@@ -31,7 +34,7 @@ use crate::name::GeneralNames;
 /// let natural = SemanticsInformation::new(Some("0.4.0.194121.1.1".parse()?), None)?;
 /// assert!(natural.name_registration_authorities().is_none());
 /// assert!(SemanticsInformation::new(None, None).is_err());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SemanticsInformation {
@@ -44,9 +47,9 @@ impl SemanticsInformation {
     pub fn new(
         semantics_identifier: Option<Asn1Oid>,
         name_registration_authorities: Option<GeneralNames>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if semantics_identifier.is_none() && name_registration_authorities.is_none() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             semantics_identifier,
@@ -66,30 +69,32 @@ impl SemanticsInformation {
 }
 
 impl DecodeContent for SemanticsInformation {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let semantics_identifier = fields.get_opt()?;
-        let name_registration_authorities = fields.get_opt()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
+        let semantics_identifier = fields.field_opt(context)?;
+        let name_registration_authorities = fields.field_opt(context)?;
+        fields.finish()?;
         Self::new(semantics_identifier, name_registration_authorities)
     }
 }
 
 impl DecodeInner for SemanticsInformation {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
 impl EncodeContent for SemanticsInformation {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.semantics_identifier
             .as_ref()
             .map_or(0, |value| value.encoded_len(rules))
@@ -99,15 +104,18 @@ impl EncodeContent for SemanticsInformation {
                 .map_or(0, |value| value.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(value) = &self.semantics_identifier {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.name_registration_authorities {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -120,18 +128,22 @@ impl Tagged for SemanticsInformation {
 impl EncodeTagged for SemanticsInformation {}
 
 impl Encode for SemanticsInformation {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -173,12 +185,12 @@ mod tests {
     #[test]
     fn an_empty_sequence_is_rejected_when_constructed_or_decoded() {
         assert_eq!(
-            SemanticsInformation::new(None, None),
-            Err(Asn1Error::MalformedValue)
+            failure(SemanticsInformation::new(None, None)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         assert_eq!(
-            SemanticsInformation::decode_der(b"\x30\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(SemanticsInformation::decode_der(b"\x30\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 

@@ -10,23 +10,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   The README's badges and contract tables do not survive rustdoc rendering.
   Crate documentation lives in `//!` and `///` comments; the README repeats what
   a reader on crates.io needs.
-- No breaking changes. Public API work is additive: adding items, trait
-  implementations, or default methods. If a change cannot be made additively,
-  stop and raise it rather than altering an existing signature or behavior.
+- No breaking changes outside a breaking release the maintainer has planned,
+  such as the `tc_asn1` 0.3.0 redesign. Otherwise public API work is additive:
+  adding items, trait implementations, or default methods. If a change cannot
+  be made additively, stop and raise it rather than altering an existing
+  signature or behavior.
 - Every crate README opens with the badge block: crates.io, docs.rs, CI,
   license, and rustc.
 
 The crate list and workspace-wide checks live in the root
-[README.md](README.md); read it rather than restating it here. Every crate is
-`no_std` + `alloc`. `tc_asn1` has three optional features, off by default:
-`zeroize` and `chrono` each add one dependency (`tc_zeroize`, `chrono`), and
-`std` adds none but links the standard library for the `io` module, so it
-is left
-out on `aarch64-unknown-none`; without them the crate has no dependencies;
+[README.md](README.md); read it rather than restating it here. From 0.3.0
+`tc_asn1` requires the standard library, since its reader and writer work over
+`std::io`; it has two optional features, off by default, `zeroize` and
+`chrono`, each adding one dependency (`tc_zeroize`, `chrono`), and without
+them the crate has no dependencies. `tc_asn1_x500` and `tc_asn1_x509` 0.3
+are ported to it and require `std` as well.
 `tc_asn1_x500` has no features and depends on `tc_asn1` alone; `tc_asn1_x509`
 depends on `tc_asn1` and `tc_asn1_x500`, and its optional `chrono` feature adds
-`chrono` and turns on `tc_asn1`'s — CI enforces each with `cargo tree` on the
-`wasm32-unknown-unknown` and `aarch64-unknown-none` targets. `tc_asn1_x509`'s
+`chrono` and turns on `tc_asn1`'s; `tc_asn1_cms` has no features and depends
+on the other three — CI enforces each with `cargo tree` on the
+`wasm32-unknown-unknown` target. `tc_asn1_x509`'s
 `Time` is the RFC 5280 profile: it refuses a GeneralizedTime with fractional
 seconds, which `tc_asn1` accepts, and writes its times to the second. The codec carries no protocol knowledge: OIDs, attribute types,
 extensions and profiles belong to the crates built on it, such as

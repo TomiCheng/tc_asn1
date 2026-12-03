@@ -1,5 +1,3 @@
-//! The X.690 encoding rules a value can be written under.
-
 /// How a constructed value's length is written under BER (X.690 §8.1.3).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LengthForm {

@@ -12,11 +12,11 @@
 //!
 //! [`get`]: Extensions::get
 
-use alloc::vec::Vec;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Oid, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Oid, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::{
@@ -54,7 +54,7 @@ use crate::{
 /// // ... and anything can be looked up by OID.
 /// let raw = extensions.get(ExtensionId::BASIC_CONSTRAINTS).unwrap();
 /// assert!(raw.critical());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Extensions {
@@ -63,23 +63,23 @@ pub struct Extensions {
 
 impl Extensions {
     /// An empty list or a repeated OID is `MalformedValue`.
-    pub fn new(extensions: Vec<Extension>) -> Result<Self, Asn1Error> {
+    pub fn new(extensions: Vec<Extension>) -> io::Result<Self> {
         Self::check(&extensions)?;
         Ok(Self {
             extensions: Asn1SequenceOf::new(extensions),
         })
     }
 
-    fn check(extensions: &[Extension]) -> Result<(), Asn1Error> {
+    fn check(extensions: &[Extension]) -> io::Result<()> {
         if extensions.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         for (i, extension) in extensions.iter().enumerate() {
             if extensions[..i]
                 .iter()
                 .any(|earlier| earlier.extn_id() == extension.extn_id())
             {
-                return Err(Asn1Error::MalformedValue);
+                return Err(Asn1Error::MalformedValue.into());
             }
         }
         Ok(())
@@ -106,17 +106,14 @@ impl Extensions {
         &self,
         extn_id: impl PartialEq<Asn1Oid>,
         context: &mut DecodingContext,
-    ) -> Result<Option<T>, Asn1Error> {
+    ) -> io::Result<Option<T>> {
         self.get(extn_id)
             .map(|extension| extension.extn_value_as(context))
             .transpose()
     }
 
     /// [`get_as`](Self::get_as) for the keyUsage extension.
-    pub fn get_key_usage(
-        &self,
-        context: &mut DecodingContext,
-    ) -> Result<Option<KeyUsage>, Asn1Error> {
+    pub fn get_key_usage(&self, context: &mut DecodingContext) -> io::Result<Option<KeyUsage>> {
         self.get_as(ExtensionId::KEY_USAGE, context)
     }
 
@@ -124,7 +121,7 @@ impl Extensions {
     pub fn get_basic_constraints(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<BasicConstraints>, Asn1Error> {
+    ) -> io::Result<Option<BasicConstraints>> {
         self.get_as(ExtensionId::BASIC_CONSTRAINTS, context)
     }
 
@@ -132,7 +129,7 @@ impl Extensions {
     pub fn get_extended_key_usage(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<ExtendedKeyUsage>, Asn1Error> {
+    ) -> io::Result<Option<ExtendedKeyUsage>> {
         self.get_as(ExtensionId::EXT_KEY_USAGE, context)
     }
 
@@ -140,7 +137,7 @@ impl Extensions {
     pub fn get_subject_key_identifier(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<SubjectKeyIdentifier>, Asn1Error> {
+    ) -> io::Result<Option<SubjectKeyIdentifier>> {
         self.get_as(ExtensionId::SUBJECT_KEY_IDENTIFIER, context)
     }
 
@@ -148,7 +145,7 @@ impl Extensions {
     pub fn get_authority_key_identifier(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<AuthorityKeyIdentifier>, Asn1Error> {
+    ) -> io::Result<Option<AuthorityKeyIdentifier>> {
         self.get_as(ExtensionId::AUTHORITY_KEY_IDENTIFIER, context)
     }
 
@@ -157,7 +154,7 @@ impl Extensions {
     pub fn get_subject_alt_name(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<GeneralNames>, Asn1Error> {
+    ) -> io::Result<Option<GeneralNames>> {
         self.get_as(ExtensionId::SUBJECT_ALT_NAME, context)
     }
 
@@ -165,7 +162,7 @@ impl Extensions {
     pub fn get_issuer_alt_name(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<GeneralNames>, Asn1Error> {
+    ) -> io::Result<Option<GeneralNames>> {
         self.get_as(ExtensionId::ISSUER_ALT_NAME, context)
     }
 
@@ -173,7 +170,7 @@ impl Extensions {
     pub fn get_name_constraints(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<NameConstraints>, Asn1Error> {
+    ) -> io::Result<Option<NameConstraints>> {
         self.get_as(ExtensionId::NAME_CONSTRAINTS, context)
     }
 
@@ -181,7 +178,7 @@ impl Extensions {
     pub fn get_authority_info_access(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<InformationAccess>, Asn1Error> {
+    ) -> io::Result<Option<InformationAccess>> {
         self.get_as(ExtensionId::AUTHORITY_INFO_ACCESS, context)
     }
 
@@ -189,7 +186,7 @@ impl Extensions {
     pub fn get_subject_info_access(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<InformationAccess>, Asn1Error> {
+    ) -> io::Result<Option<InformationAccess>> {
         self.get_as(ExtensionId::SUBJECT_INFO_ACCESS, context)
     }
 
@@ -197,7 +194,7 @@ impl Extensions {
     pub fn get_policy_mappings(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<PolicyMappings>, Asn1Error> {
+    ) -> io::Result<Option<PolicyMappings>> {
         self.get_as(ExtensionId::POLICY_MAPPINGS, context)
     }
 
@@ -205,7 +202,7 @@ impl Extensions {
     pub fn get_policy_constraints(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<PolicyConstraints>, Asn1Error> {
+    ) -> io::Result<Option<PolicyConstraints>> {
         self.get_as(ExtensionId::POLICY_CONSTRAINTS, context)
     }
 
@@ -213,7 +210,7 @@ impl Extensions {
     pub fn get_inhibit_any_policy(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<InhibitAnyPolicy>, Asn1Error> {
+    ) -> io::Result<Option<InhibitAnyPolicy>> {
         self.get_as(ExtensionId::INHIBIT_ANY_POLICY, context)
     }
 
@@ -221,7 +218,7 @@ impl Extensions {
     pub fn get_private_key_usage_period(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<PrivateKeyUsagePeriod>, Asn1Error> {
+    ) -> io::Result<Option<PrivateKeyUsagePeriod>> {
         self.get_as(ExtensionId::PRIVATE_KEY_USAGE_PERIOD, context)
     }
 
@@ -229,7 +226,7 @@ impl Extensions {
     pub fn get_subject_directory_attributes(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<SubjectDirectoryAttributes>, Asn1Error> {
+    ) -> io::Result<Option<SubjectDirectoryAttributes>> {
         self.get_as(ExtensionId::SUBJECT_DIRECTORY_ATTRIBUTES, context)
     }
 
@@ -237,7 +234,7 @@ impl Extensions {
     pub fn get_subject_alt_public_key_info(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<SubjectAltPublicKeyInfo>, Asn1Error> {
+    ) -> io::Result<Option<SubjectAltPublicKeyInfo>> {
         self.get_as(ExtensionId::SUBJECT_ALT_PUBLIC_KEY_INFO, context)
     }
 
@@ -245,7 +242,7 @@ impl Extensions {
     pub fn get_alt_signature_algorithm(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<AltSignatureAlgorithm>, Asn1Error> {
+    ) -> io::Result<Option<AltSignatureAlgorithm>> {
         self.get_as(ExtensionId::ALT_SIGNATURE_ALGORITHM, context)
     }
 
@@ -253,15 +250,12 @@ impl Extensions {
     pub fn get_alt_signature_value(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<AltSignatureValue>, Asn1Error> {
+    ) -> io::Result<Option<AltSignatureValue>> {
         self.get_as(ExtensionId::ALT_SIGNATURE_VALUE, context)
     }
 
     /// [`get_as`](Self::get_as) for the CRL entry reasonCode extension.
-    pub fn get_crl_reason(
-        &self,
-        context: &mut DecodingContext,
-    ) -> Result<Option<CrlReason>, Asn1Error> {
+    pub fn get_crl_reason(&self, context: &mut DecodingContext) -> io::Result<Option<CrlReason>> {
         self.get_as(ExtensionId::CRL_REASONS, context)
     }
 
@@ -269,7 +263,7 @@ impl Extensions {
     pub fn get_issuing_distribution_point(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<IssuingDistributionPoint>, Asn1Error> {
+    ) -> io::Result<Option<IssuingDistributionPoint>> {
         self.get_as(ExtensionId::ISSUING_DISTRIBUTION_POINT, context)
     }
 
@@ -277,7 +271,7 @@ impl Extensions {
     pub fn get_certificate_policies(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<CertificatePolicies>, Asn1Error> {
+    ) -> io::Result<Option<CertificatePolicies>> {
         self.get_as(ExtensionId::CERTIFICATE_POLICIES, context)
     }
 
@@ -285,7 +279,7 @@ impl Extensions {
     pub fn get_crl_distribution_points(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<CrlDistributionPoints>, Asn1Error> {
+    ) -> io::Result<Option<CrlDistributionPoints>> {
         self.get_as(ExtensionId::CRL_DISTRIBUTION_POINTS, context)
     }
 
@@ -293,17 +287,22 @@ impl Extensions {
     pub fn get_freshest_crl(
         &self,
         context: &mut DecodingContext,
-    ) -> Result<Option<CrlDistributionPoints>, Asn1Error> {
+    ) -> io::Result<Option<CrlDistributionPoints>> {
         self.get_as(ExtensionId::FRESHEST_CRL, context)
     }
 }
 
 impl DecodeContent for Extensions {
+    const CONSTRUCTED: bool = true;
+
     /// The contents alone, for an `[n] IMPLICIT Extensions` field. An empty
     /// SEQUENCE or a repeated OID is `MalformedValue`. Variable time: branches
     /// only on the encoding structure.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let extensions = Asn1SequenceOf::<Extension>::decode_content(value, context)?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let extensions = Asn1SequenceOf::<Extension>::decode_content_from_reader(reader, context)?;
         Self::check(extensions.elements())?;
         Ok(Self { extensions })
     }
@@ -312,13 +311,13 @@ impl DecodeContent for Extensions {
 impl DecodeInner for Extensions {
     /// An empty SEQUENCE or a repeated OID is `MalformedValue`. Variable
     /// time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, extensions) = Asn1SequenceOf::<Extension>::decode_inner(buff, context)?;
+    ) -> io::Result<Self> {
+        let extensions = Asn1SequenceOf::<Extension>::decode_inner_from_reader(reader, context)?;
         Self::check(extensions.elements())?;
-        Ok((used, Self { extensions }))
+        Ok(Self { extensions })
     }
 }
 
@@ -329,30 +328,38 @@ impl Tagged for Extensions {
 }
 
 impl EncodeContent for Extensions {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.extensions.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.extensions.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.extensions.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for Extensions {}
 
 impl Encode for Extensions {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions};
 
@@ -408,12 +415,12 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(
-            malformed.get_crl_reason(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_crl_reason(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
         assert_eq!(
-            malformed.get_issuing_distribution_point(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_issuing_distribution_point(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 
@@ -454,8 +461,8 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(
-            malformed.get_subject_alt_public_key_info(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_subject_alt_public_key_info(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 
@@ -494,8 +501,8 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(
-            malformed.get_alt_signature_algorithm(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_alt_signature_algorithm(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 
@@ -531,8 +538,8 @@ mod tests {
         )]))
         .unwrap();
         assert_eq!(
-            malformed.get_alt_signature_value(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_alt_signature_value(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 
@@ -590,8 +597,8 @@ mod tests {
         )]))
         .unwrap();
         assert!(matches!(
-            malformed.get_policy_mappings(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_policy_mappings(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
@@ -626,8 +633,8 @@ mod tests {
         )]))
         .unwrap();
         assert!(matches!(
-            malformed.get_policy_constraints(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_policy_constraints(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
@@ -662,8 +669,8 @@ mod tests {
         )]))
         .unwrap();
         assert!(matches!(
-            malformed.get_inhibit_any_policy(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_inhibit_any_policy(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
@@ -703,8 +710,8 @@ mod tests {
         )]))
         .unwrap();
         assert!(matches!(
-            malformed.get_private_key_usage_period(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_private_key_usage_period(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
@@ -746,8 +753,8 @@ mod tests {
         )]))
         .unwrap();
         assert!(matches!(
-            malformed.get_subject_directory_attributes(&mut context),
-            Err(Asn1Error::UnexpectedTag)
+            failure(malformed.get_subject_directory_attributes(&mut context)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
@@ -897,12 +904,12 @@ mod tests {
     #[test]
     fn an_empty_list_and_a_repeated_oid_are_rejected_when_built_or_decoded() {
         assert!(matches!(
-            Extensions::new(Vec::new()),
-            Err(Asn1Error::MalformedValue)
+            failure(Extensions::new(Vec::new())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            Extensions::decode(b"\x30\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(Extensions::decode(b"\x30\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         let usage = Extension::new(
             ExtensionId::KEY_USAGE,
@@ -910,15 +917,15 @@ mod tests {
             &KeyUsage::DIGITAL_SIGNATURE.encode_to_vec(&der()).unwrap(),
         );
         assert!(matches!(
-            Extensions::new(Vec::from([usage.clone(), usage.clone()])),
-            Err(Asn1Error::MalformedValue)
+            failure(Extensions::new(Vec::from([usage.clone(), usage.clone()]))),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         let mut twice: Vec<u8> = CA.to_vec();
         twice.extend_from_slice(&CA[22..]); // the keyUsage extension again
         twice[1] += 16;
         assert!(matches!(
-            Extensions::decode(&twice, &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(Extensions::decode(&twice, &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
@@ -927,12 +934,12 @@ mod tests {
         let mut as_set: Vec<u8> = CA.to_vec();
         as_set[0] = 0x31;
         assert!(matches!(
-            Extensions::decode(&as_set, &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(Extensions::decode(&as_set, &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            Extensions::decode(b"\x30\x03\x02\x01\x01", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(Extensions::decode(b"\x30\x03\x02\x01\x01", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
@@ -970,8 +977,8 @@ mod tests {
         )]))
         .unwrap();
         assert!(matches!(
-            malformed.get_certificate_policies(&mut context),
-            Err(Asn1Error::MalformedValue)
+            failure(malformed.get_certificate_policies(&mut context)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 

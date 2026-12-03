@@ -10,12 +10,13 @@
 //! follow it in a path (0: it may only issue end-entity certificates). The
 //! path length is meaningful only for a CA and RFC 5280 forbids it otherwise,
 //! which is enforced when building and decoding.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Boolean, Asn1Error, Asn1Integer, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Boolean, Asn1Error, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 /// CA or end entity, with the optional path length limit.
@@ -39,7 +40,7 @@ use tc_asn1::{
 /// let leaf = BasicConstraints::end_entity();
 /// assert!(!leaf.is_ca());
 /// assert_eq!(leaf.path_len_constraint(), None);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct BasicConstraints {
@@ -95,28 +96,27 @@ impl DecodeInner for BasicConstraints {
     /// `NotDer` under DER. A path length on a non-CA, a negative one or one
     /// beyond `u32` is `MalformedValue`. Variable time: branches only on the
     /// encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let mut children = element.children(context)?;
-        let ca = children.get_default(Asn1Boolean::from(false))?.is_true();
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
+        let ca = children
+            .field_default(Asn1Boolean::from(false), context)?
+            .is_true();
         let path_len_constraint = children
-            .get_opt::<Asn1Integer>()?
+            .field_opt::<Asn1Integer>(context)?
             .map(|n| u32::try_from(&n).map_err(|_| Asn1Error::MalformedValue))
             .transpose()?;
-        children.end()?;
+        children.finish()?;
         if !ca && path_len_constraint.is_some() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
-        Ok((
-            element.total_len(),
-            Self {
-                ca,
-                path_len_constraint,
-            },
-        ))
+        Ok(Self {
+            ca,
+            path_len_constraint,
+        })
     }
 }
 
@@ -129,7 +129,7 @@ impl Tagged for BasicConstraints {
 impl EncodeContent for BasicConstraints {
     /// `cA` is written only when TRUE: the DEFAULT is omitted under every
     /// rule set. Variable time: branches only on the structure.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         let ca = if self.ca {
             Asn1Boolean::from(true).encoded_len(rules)
         } else {
@@ -140,33 +140,42 @@ impl EncodeContent for BasicConstraints {
             .map_or(0, |n| Asn1Integer::from(n).encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if self.ca {
-            at += Asn1Boolean::from(true).encode(rules, out)?;
+            Asn1Boolean::from(true).encode_to_writer(rules, out)?;
         }
         if let Some(n) = self.path_len_constraint {
-            at += Asn1Integer::from(n).encode(rules, &mut out[at..])?;
+            Asn1Integer::from(n).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
 impl EncodeTagged for BasicConstraints {}
 
 impl Encode for BasicConstraints {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions};
 
@@ -214,8 +223,11 @@ mod tests {
         let (_, bc) = BasicConstraints::decode(b"\x30\x03\x01\x01\x00", &options()).unwrap();
         assert_eq!(bc, BasicConstraints::end_entity());
         assert!(matches!(
-            BasicConstraints::decode_der(b"\x30\x03\x01\x01\x00", &options()),
-            Err(Asn1Error::NotDer)
+            failure(BasicConstraints::decode_der(
+                b"\x30\x03\x01\x01\x00",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
         let (_, bc) = BasicConstraints::decode(b"\x30\x03\x01\x01\x01", &options()).unwrap();
         assert_eq!(bc, BasicConstraints::ca(None));
@@ -231,8 +243,8 @@ mod tests {
             b"\x30\x0a\x01\x01\xff\x02\x05\x01\x00\x00\x00\x00", // 2^32
         ] {
             assert!(matches!(
-                BasicConstraints::decode(wire, &options()),
-                Err(Asn1Error::MalformedValue)
+                failure(BasicConstraints::decode(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
     }
@@ -244,13 +256,13 @@ mod tests {
             b"\x30\x09\x01\x01\xff\x02\x01\x00\x02\x01\x01", // two path lengths
         ] {
             assert!(matches!(
-                BasicConstraints::decode(wire, &options()),
-                Err(Asn1Error::TrailingData)
+                failure(BasicConstraints::decode(wire, &options())),
+                Err(Failure::Kind(ErrorKind::InvalidData))
             ));
         }
         assert!(matches!(
-            BasicConstraints::decode(b"\x31\x00", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(BasicConstraints::decode(b"\x31\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 

@@ -1,12 +1,5 @@
-//! Base-128 subidentifiers shared by OBJECT IDENTIFIER and RELATIVE-OID (X.690 §8.19).
+use crate::asn1_error::Asn1Error;
 
-use alloc::vec::Vec;
-
-use crate::Asn1Error;
-
-/// [`validate_base128`] without the error detail, usable in `const`
-/// contexts so a table of OID constants is checked when it is compiled.
-/// Variable time: branches only on the encoding structure.
 pub(crate) const fn is_base128(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
         return false;
@@ -35,9 +28,6 @@ pub(crate) const fn is_base128(bytes: &[u8]) -> bool {
     at_start
 }
 
-/// Checks that the contents are a non-empty run of complete, shortest-form
-/// subidentifiers that each fit in `u64`.
-/// Variable time: branches only on the encoding structure.
 pub(crate) fn validate_base128(bytes: &[u8]) -> Result<(), Asn1Error> {
     if bytes.is_empty() {
         return Err(Asn1Error::MalformedValue);
@@ -64,9 +54,6 @@ pub(crate) fn validate_base128(bytes: &[u8]) -> Result<(), Asn1Error> {
     Ok(())
 }
 
-/// Appends one subidentifier: seven bits per octet, high bit set on all but the
-/// last, shortest form.
-/// Variable time: branches only on the value's bit length.
 pub(crate) fn push_base128(out: &mut Vec<u8>, value: u64) {
     let bits = 64 - value.leading_zeros();
     let count = bits.div_ceil(7).max(1) as usize;

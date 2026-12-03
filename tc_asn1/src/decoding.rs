@@ -1,8 +1,34 @@
-//! Shared validation for decoded representations.
+use std::io::{self, Read};
 
-use crate::Asn1Error;
+use crate::Asn1Reader;
+use crate::asn1_error::Asn1Error;
 
-/// Check the DER encoding form of known universal identifiers.
+pub(crate) fn tag_len(header: &[u8]) -> usize {
+    if header[0] & 0x1F != 0x1F {
+        return 1;
+    }
+    header[1..]
+        .iter()
+        .position(|octet| octet & 0x80 == 0)
+        .map_or(header.len(), |index| index + 2)
+}
+
+// Without a type, DER can only check the header: the tag is not 0, a known tag has the right form, the length is shortest definite
+pub(crate) fn check_der_header<R: Read>(reader: &Asn1Reader<R>) -> io::Result<()> {
+    let header = reader.header();
+    let tag_len = tag_len(header);
+    let tag = &header[..tag_len];
+    if tag == [0x00] {
+        return Err(Asn1Error::NotDer.into());
+    }
+    check_der_tag(tag)?;
+    if !reader.is_der_length() {
+        return Err(Asn1Error::NotDer.into());
+    }
+    Ok(())
+}
+
+// Under DER a known universal tag only takes its prescribed primitive or constructed form
 pub(crate) fn check_der_tag(identifier: &[u8]) -> Result<(), Asn1Error> {
     if identifier[0] & 0xc0 != 0 {
         return Ok(());

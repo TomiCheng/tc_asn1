@@ -102,9 +102,9 @@ jobs:
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
       - run: cargo doc --locked --no-deps
       - run: cargo doc --locked --no-deps --all-features
-      # Packaged together so tc_asn1_x500 is verified against this tc_asn1,
-      # not the release on crates.io.
-      - run: cargo package --locked -p tc_asn1 -p tc_asn1_x500 -p tc_asn1_x509
+      # Packaged together so each crate is verified against its siblings'
+      # local sources, not the releases on crates.io.
+      - run: cargo package --locked -p tc_asn1 -p tc_asn1_x500 -p tc_asn1_x509 -p tc_asn1_cms
         env:
           # Keep unpacked package manifests outside rust-cache's build tree.
           CARGO_TARGET_DIR: ${{ runner.temp }}/package
@@ -117,50 +117,38 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
-      - run: rustup target add wasm32-unknown-unknown aarch64-unknown-none
+      - run: rustup target add wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --locked --target wasm32-unknown-unknown
-      - run: cargo check --locked --target aarch64-unknown-none
       - run: cargo check --locked -p tc_asn1 --all-features --target wasm32-unknown-unknown
-      # aarch64-unknown-none has no standard library, so std is left out there.
-      - run: cargo check --locked -p tc_asn1 --features zeroize,chrono --target aarch64-unknown-none
       - run: cargo check --locked -p tc_asn1_x509 --all-features --target wasm32-unknown-unknown
-      - run: cargo check --locked -p tc_asn1_x509 --all-features --target aarch64-unknown-none
-      - name: Check the std feature adds no dependency
-        run: |
-          test "$(cargo tree --locked -p tc_asn1 --features std --target wasm32-unknown-unknown --edges normal --prefix none | wc -l)" -eq 1
       - name: Check dependency-free build
         run: |
-          test "$(cargo tree --locked -p tc_asn1 --target aarch64-unknown-none --edges normal --prefix none | wc -l)" -eq 1
           test "$(cargo tree --locked -p tc_asn1 --target wasm32-unknown-unknown --edges normal --prefix none | wc -l)" -eq 1
       - name: Check the zeroize feature adds only tc_zeroize
         run: |
-          for target in aarch64-unknown-none wasm32-unknown-unknown; do
-            tree="$(cargo tree --locked -p tc_asn1 --features zeroize --target "$target" --edges normal --prefix none)"
-            test "$(printf '%s\n' "$tree" | wc -l)" -eq 2
-            printf '%s\n' "$tree" | grep -qE '^tc_zeroize v'
-          done
+          tree="$(cargo tree --locked -p tc_asn1 --features zeroize --target wasm32-unknown-unknown --edges normal --prefix none)"
+          test "$(printf '%s\n' "$tree" | wc -l)" -eq 2
+          printf '%s\n' "$tree" | grep -qE '^tc_zeroize v'
       - name: Check the chrono feature adds only chrono and num-traits
         run: |
-          for target in aarch64-unknown-none wasm32-unknown-unknown; do
-            tree="$(cargo tree --locked -p tc_asn1 --features chrono --target "$target" --edges normal --prefix none)"
-            test "$(printf '%s\n' "$tree" | wc -l)" -eq 3
-            printf '%s\n' "$tree" | grep -qE '^chrono v'
-            printf '%s\n' "$tree" | grep -qE '^num-traits v'
-          done
+          tree="$(cargo tree --locked -p tc_asn1 --features chrono --target wasm32-unknown-unknown --edges normal --prefix none)"
+          test "$(printf '%s\n' "$tree" | wc -l)" -eq 3
+          printf '%s\n' "$tree" | grep -qE '^chrono v'
+          printf '%s\n' "$tree" | grep -qE '^num-traits v'
       - name: Check tc_asn1_x500 depends only on tc_asn1
         run: |
-          for target in aarch64-unknown-none wasm32-unknown-unknown; do
-            tree="$(cargo tree --locked -p tc_asn1_x500 --target "$target" --edges normal --prefix none)"
-            test "$(printf '%s\n' "$tree" | wc -l)" -eq 2
-            printf '%s\n' "$tree" | grep -qE '^tc_asn1 v'
-          done
+          tree="$(cargo tree --locked -p tc_asn1_x500 --target wasm32-unknown-unknown --edges normal --prefix none)"
+          test "$(printf '%s\n' "$tree" | wc -l)" -eq 2
+          printf '%s\n' "$tree" | grep -qE '^tc_asn1 v'
       - name: Check tc_asn1_x509 depends only on tc_asn1 and tc_asn1_x500, and chrono adds only chrono
         run: |
           names() {
             cargo tree --locked -p tc_asn1_x509 --edges normal --prefix none "$@" | cut -d' ' -f1 | sort -u | paste -sd' '
           }
-          for target in aarch64-unknown-none wasm32-unknown-unknown; do
-            test "$(names --target "$target")" = 'tc_asn1 tc_asn1_x500 tc_asn1_x509'
-            test "$(names --features chrono --target "$target")" = 'chrono num-traits tc_asn1 tc_asn1_x500 tc_asn1_x509'
-          done
+          test "$(names --target wasm32-unknown-unknown)" = 'tc_asn1 tc_asn1_x500 tc_asn1_x509'
+          test "$(names --features chrono --target wasm32-unknown-unknown)" = 'chrono num-traits tc_asn1 tc_asn1_x500 tc_asn1_x509'
+      - name: Check tc_asn1_cms depends only on tc_asn1, tc_asn1_x500 and tc_asn1_x509
+        run: |
+          names="$(cargo tree --locked -p tc_asn1_cms --target wasm32-unknown-unknown --edges normal --prefix none | cut -d' ' -f1 | sort -u | paste -sd' ')"
+          test "$names" = 'tc_asn1 tc_asn1_cms tc_asn1_x500 tc_asn1_x509'

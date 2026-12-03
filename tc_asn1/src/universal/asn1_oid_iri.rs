@@ -1,26 +1,15 @@
-//! X.690 §8.21 OID-IRI (universal tag 35, written `1F 23`) and §8.22
-//! RELATIVE-OID-IRI (tag 36, `1F 24`): an object identifier as a path of
-//! Unicode labels, such as `/ISO/Registration_Authority/19785.CBEFF`, in
-//! UTF-8.
-//!
-//! Labels are checked for character set and hyphen placement per X.660
-//! §7.3-7.5; no registry is consulted. Equality compares the raw string; the
-//! A-label normalization needed to identify one registered node is left to the
-//! caller. §7.5.3 lets implementations tolerate characters that may be
-//! unreserved later; the listed scalar ranges are accepted here.
-
-use alloc::string::String;
-use core::fmt;
+use std::fmt;
 
 use super::tag;
+use std::io::{self, Read, Write};
+
+use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
-/// X.660 §7.5: non-empty; an integer label has no leading zero; a non-integer
-/// label does not start or end with `-`, has no `--` in positions 3-4, and uses
-/// only the unreserved ASCII and Unicode ranges.
 fn valid_label(label: &str) -> bool {
     if label.is_empty() {
         return false;
@@ -45,7 +34,6 @@ fn valid_label(label: &str) -> bool {
     })
 }
 
-/// The two types differ only in tag and whether the path starts with `/`.
 macro_rules! iri {
     ($name:ident, $tag:ident, $absolute:literal, $doc:literal) => {
         #[doc = $doc]
@@ -60,14 +48,14 @@ macro_rules! iri {
 
             /// Validates the path and every label, then copies the text.
             /// Variable time: branches on the characters and path length.
-            pub fn new(text: &str) -> Result<Self, Asn1Error> {
+            pub fn new(text: &str) -> io::Result<Self> {
                 let labels = if $absolute {
                     text.strip_prefix('/').ok_or(Asn1Error::MalformedValue)?
                 } else {
                     text
                 };
                 if !labels.split('/').all(valid_label) {
-                    return Err(Asn1Error::MalformedValue);
+                    return Err(Asn1Error::MalformedValue.into());
                 }
                 Ok(Self {
                     text: String::from(text),
@@ -86,70 +74,41 @@ macro_rules! iri {
             }
         }
 
-        impl DecodeInner for $name {
-            fn decode_inner(
-                buff: &[u8],
-                context: &mut DecodingContext,
-            ) -> Result<(usize, Self), Asn1Error> {
-                let element = crate::Asn1Ref::parse(buff, context)?;
-                if element.tag() != Self::TAG {
-                    return Err(Asn1Error::UnexpectedTag);
-                }
-                let value = Self::decode_content(element.value(), context)?;
-                Ok((element.total_len(), value))
-            }
-        }
-
-        impl Decode for $name {}
-        impl Tagged for $name {
-            const TAG: &'static [u8] = Self::TAG;
-        }
-
         impl DecodeContent for $name {
-            /// Validates UTF-8, the path and the labels. Variable time: branches on the contents.
-            fn decode_content(
-                value: &[u8],
+            const CONSTRUCTED: bool = false;
+
+            fn decode_content_from_reader<R: Read>(
+                reader: &mut Asn1Reader<R>,
                 context: &mut DecodingContext,
-            ) -> Result<Self, Asn1Error> {
-                context.options().check_content_len(value.len())?;
-                Self::new(core::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?)
+            ) -> io::Result<Self> {
+                Self::decode_content(&read_primitive_contents(reader)?, context)
+            }
+
+            fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
+                Self::new(std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?)
             }
         }
 
         impl EncodeContent for $name {
-            fn content_len(&self, _: &EncodingOptions) -> usize {
-                self.text.len()
+            fn encode_content_to_writer<W: Write>(
+                &self,
+                _rules: &EncodingOptions,
+                out: &mut Asn1Writer<W>,
+            ) -> io::Result<()> {
+                out.value(self.text.as_bytes())
             }
 
-            fn encode_content(
-                &self,
-                _: &EncodingOptions,
-                out: &mut [u8],
-            ) -> Result<usize, Asn1Error> {
-                let out = out
-                    .get_mut(..self.text.len())
-                    .ok_or(Asn1Error::BufferTooSmall)?;
-                out.copy_from_slice(self.text.as_bytes());
-                Ok(self.text.len())
+            fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+                self.text.len() as u64
             }
         }
 
         impl EncodeTagged for $name {}
 
-        impl Encode for $name {
-            fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-                self.encoded_len_tagged(Self::TAG, rules)
-            }
-
-            fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-                self.encode_tagged(Self::TAG, rules, out)
-            }
-        }
+        super::universal_type!($name);
 
         #[cfg(feature = "zeroize")]
         impl tc_zeroize::Zeroize for $name {
-            /// Wipes the path and leaves the single arc `0`. Constant time with
-            /// respect to the contents: the work depends only on the capacity.
             fn zeroize(&mut self) {
                 crate::wipe::wipe_string(&mut self.text);
                 self.text.push_str(if $absolute { "/0" } else { "0" });
@@ -167,7 +126,7 @@ iri!(
 # Examples
 
 ```
-use tc_asn1::{Asn1Error, Asn1OidIri, Decode, DecodingOptions, Encode, EncodingOptions};
+use tc_asn1::{Asn1OidIri, Decode, DecodingOptions, Encode, EncodingOptions};
 
 let oid = Asn1OidIri::new("/ISO/Registration_Authority/19785.CBEFF")?;
 assert!(oid.as_str().starts_with("/ISO/"));
@@ -181,7 +140,7 @@ assert_eq!(back, oid);
 // An integer label may not have a leading zero, and the path must be absolute.
 assert!(Asn1OidIri::new("/ISO/01").is_err());
 assert!(Asn1OidIri::new("ISO/1").is_err());
-# Ok::<(), Asn1Error>(())
+# Ok::<(), std::io::Error>(())
 ```"#
 );
 iri!(
@@ -193,7 +152,7 @@ iri!(
 # Examples
 
 ```
-use tc_asn1::{Asn1Error, Asn1RelativeOidIri, Encode, EncodingOptions};
+use tc_asn1::{Asn1RelativeOidIri, Encode, EncodingOptions};
 
 let oid = Asn1RelativeOidIri::new("\u{53F0}\u{5317}/0/TLV-encoded")?;
 assert_eq!(oid.as_str(), "\u{53F0}\u{5317}/0/TLV-encoded");
@@ -202,16 +161,17 @@ assert_eq!(der[..2], [0x1F, 0x24]);
 
 // A leading `/` would make it absolute.
 assert!(Asn1RelativeOidIri::new("/\u{53F0}\u{5317}").is_err());
-# Ok::<(), Asn1Error>(())
+# Ok::<(), std::io::Error>(())
 ```"#
 );
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use crate::asn1_error::asn1_result;
 
     use super::{Asn1OidIri, Asn1RelativeOidIri, valid_label};
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn options() -> DecodingOptions {
         DecodingOptions::default()
@@ -230,7 +190,7 @@ mod tests {
         ] {
             assert!(valid_label(label), "{label:?}");
         }
-        // `--` in the third and fourth position is reserved (the IDNA prefix)
+        // `--` in the third and fourth places is reserved for IDNA prefixes
         for label in ["", "01", "-a", "a-", "ab--cd", "a b", "a/b", "\u{FFFE}"] {
             assert!(!valid_label(label), "{label:?}");
         }
@@ -240,20 +200,20 @@ mod tests {
     fn the_absolute_form_needs_the_leading_slash_and_the_relative_form_forbids_it() {
         assert!(Asn1OidIri::new("/ISO/1").is_ok());
         assert!(matches!(
-            Asn1OidIri::new("ISO/1"),
+            asn1_result(Asn1OidIri::new("ISO/1")),
             Err(Asn1Error::MalformedValue)
         ));
         assert!(matches!(
-            Asn1OidIri::new("/"),
+            asn1_result(Asn1OidIri::new("/")),
             Err(Asn1Error::MalformedValue)
         ));
         assert!(Asn1RelativeOidIri::new("ISO/1").is_ok());
         assert!(matches!(
-            Asn1RelativeOidIri::new("/ISO/1"),
+            asn1_result(Asn1RelativeOidIri::new("/ISO/1")),
             Err(Asn1Error::MalformedValue)
         ));
         assert!(matches!(
-            Asn1RelativeOidIri::new(""),
+            asn1_result(Asn1RelativeOidIri::new("")),
             Err(Asn1Error::MalformedValue)
         ));
     }
@@ -290,16 +250,16 @@ mod tests {
                 Asn1RelativeOidIri::decode(wire, &options()).map(|_| ())
             };
             assert!(
-                matches!(result, Err(Asn1Error::MalformedValue)),
+                matches!(asn1_result(result), Err(Asn1Error::MalformedValue)),
                 "{wire:02X?}"
             );
         }
         assert!(matches!(
-            Asn1OidIri::decode(b"\x1F\x24\x01a", &options()),
+            asn1_result(Asn1OidIri::decode(b"\x1F\x24\x01a", &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
         assert!(matches!(
-            Asn1RelativeOidIri::decode(b"\x1F\x23\x02/a", &options()),
+            asn1_result(Asn1RelativeOidIri::decode(b"\x1F\x23\x02/a", &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }

@@ -1,23 +1,13 @@
-//! X.680 §38: TIME (universal tag 14) and the four useful time types DATE
-//! (31), TIME-OF-DAY (32), DATE-TIME (33) and DURATION (34), the last four
-//! with two-octet identifiers `1F 1F` to `1F 22`.
-//!
-//! Constructors take the value notation with separators; `as_str` returns the
-//! normalized notation. X.690 §8.26 strips the separators from DATE,
-//! TIME-OF-DAY and DATE-TIME on the wire and the leading `P` from DURATION;
-//! TIME is written as is. BER and DER both write the §11.9 canonical form.
-//! Validation covers the Gregorian calendar, week numbers, precision, UTC
-//! offsets and component structure; it consults no leap-second table or
-//! time-zone database and does not order interval endpoints. Whether a second
-//! of 60 is real is left to the caller.
-
-use alloc::{format, string::String};
-use core::fmt;
+use std::fmt;
 
 use super::{tag, time_value};
+use std::io::{self, Read, Write};
+
+use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 #[derive(Clone, Copy)]
@@ -30,8 +20,6 @@ enum Kind {
 }
 
 impl Kind {
-    /// The value a zeroized instance is left holding: the earliest date the
-    /// kind allows, midnight, or a zero duration, already normalized.
     #[cfg(feature = "zeroize")]
     fn zero(self) -> &'static str {
         match self {
@@ -42,17 +30,16 @@ impl Kind {
         }
     }
 
-    fn validate(self, text: &str) -> Result<String, Asn1Error> {
-        match self {
+    fn validate(self, text: &str) -> io::Result<String> {
+        Ok(match self {
             Self::Time => time_value::time(text),
             Self::Date => time_value::useful_date(text),
             Self::Clock => time_value::useful_clock(text),
             Self::DateTime => time_value::useful_date_time(text),
             Self::Duration => time_value::duration(text),
-        }
+        }?)
     }
 
-    /// The contents octets: the notation without separators (or without `P`).
     fn wire(self, text: &str) -> String {
         match self {
             Self::Time => String::from(text),
@@ -64,8 +51,7 @@ impl Kind {
         }
     }
 
-    /// The notation rebuilt from the contents octets, separators restored.
-    fn notation(self, wire: &str) -> Result<String, Asn1Error> {
+    fn notation(self, wire: &str) -> io::Result<String> {
         if matches!(self, Self::Time) {
             return Ok(String::from(wire));
         }
@@ -78,7 +64,7 @@ impl Kind {
             _ => 14,
         };
         if wire.len() != len || !wire.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(match self {
             Self::Date => format!("{}-{}-{}", &wire[..4], &wire[4..6], &wire[6..]),
@@ -96,7 +82,6 @@ impl Kind {
     }
 }
 
-/// The five types differ only in tag, validator and separator rule.
 macro_rules! time_type {
     ($name:ident, $tag:ident, $kind:ident, $doc:literal) => {
         #[doc = $doc]
@@ -111,9 +96,9 @@ macro_rules! time_type {
             pub const TAG: &'static [u8] = tag::$tag;
 
             /// Validates and normalizes the value notation; invalid structure or
-            /// values are [`Asn1Error::MalformedValue`].
+            /// values are [`Asn1Error::MalformedValue`](crate::Asn1Error::MalformedValue).
             /// Variable time: branches on the components, digits and length.
-            pub fn new(text: &str) -> Result<Self, Asn1Error> {
+            pub fn new(text: &str) -> io::Result<Self> {
                 let text = Kind::$kind.validate(text)?;
                 let wire = Kind::$kind.wire(&text);
                 Ok(Self { text, wire })
@@ -131,79 +116,47 @@ macro_rules! time_type {
             }
         }
 
-        impl DecodeInner for $name {
-            fn decode_inner(
-                buff: &[u8],
-                context: &mut DecodingContext,
-            ) -> Result<(usize, Self), Asn1Error> {
-                let element = crate::Asn1Ref::parse(buff, context)?;
-                if element.tag() != Self::TAG {
-                    return Err(Asn1Error::UnexpectedTag);
-                }
-                let value = Self::decode_content(element.value(), context)?;
-                Ok((element.total_len(), value))
-            }
-        }
-
-        impl Decode for $name {}
-        impl Tagged for $name {
-            const TAG: &'static [u8] = Self::TAG;
-        }
-
         impl DecodeContent for $name {
-            /// Restores the notation from the wire contents, then validates and
-            /// normalizes it. Variable time: branches on the contents.
-            fn decode_content(
-                value: &[u8],
+            const CONSTRUCTED: bool = false;
+
+            fn decode_content_from_reader<R: Read>(
+                reader: &mut Asn1Reader<R>,
                 context: &mut DecodingContext,
-            ) -> Result<Self, Asn1Error> {
-                context.options().check_content_len(value.len())?;
-                let wire = core::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
+            ) -> io::Result<Self> {
+                Self::decode_content(&read_primitive_contents(reader)?, context)
+            }
+
+            fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
+                let wire = std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
                 let decoded = Self::new(&Kind::$kind.notation(wire)?)?;
-                // DER contents are the §11.9 canonical form, which is what the
-                // value stores: anything else re-encodes differently.
+                // The DER contents are the canonical form of §11.9, which is what the value stores; another form would encode differently
                 if context.is_der() && decoded.wire.as_bytes() != value {
-                    return Err(Asn1Error::NotDer);
+                    return Err(Asn1Error::NotDer.into());
                 }
                 Ok(decoded)
             }
         }
 
         impl EncodeContent for $name {
-            fn content_len(&self, _: &EncodingOptions) -> usize {
-                self.wire.len()
+            fn encode_content_to_writer<W: Write>(
+                &self,
+                _rules: &EncodingOptions,
+                out: &mut Asn1Writer<W>,
+            ) -> io::Result<()> {
+                out.value(self.wire.as_bytes())
             }
 
-            fn encode_content(
-                &self,
-                _: &EncodingOptions,
-                out: &mut [u8],
-            ) -> Result<usize, Asn1Error> {
-                let out = out
-                    .get_mut(..self.wire.len())
-                    .ok_or(Asn1Error::BufferTooSmall)?;
-                out.copy_from_slice(self.wire.as_bytes());
-                Ok(self.wire.len())
+            fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+                self.wire.len() as u64
             }
         }
 
         impl EncodeTagged for $name {}
 
-        impl Encode for $name {
-            fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-                self.encoded_len_tagged(Self::TAG, rules)
-            }
-
-            fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-                self.encode_tagged(Self::TAG, rules, out)
-            }
-        }
+        super::universal_type!($name);
 
         #[cfg(feature = "zeroize")]
         impl tc_zeroize::Zeroize for $name {
-            /// Wipes the notation and the wire form, then leaves the kind's
-            /// earliest value. Constant time with respect to the contents: the
-            /// work depends only on the capacity.
             fn zeroize(&mut self) {
                 crate::wipe::wipe_string(&mut self.text);
                 crate::wipe::wipe_string(&mut self.wire);
@@ -303,7 +256,9 @@ assert_ne!(duration, Asn1Duration::new("P2M").unwrap());
 #[cfg(test)]
 mod tests {
     use super::{Asn1Date, Asn1DateTime, Asn1Duration, Asn1Time, Asn1TimeOfDay};
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::asn1_error::asn1_result;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn der() -> EncodingOptions {
         EncodingOptions::DER
@@ -361,7 +316,7 @@ mod tests {
             b"\x1F\x22\x082MT0.00S"
         );
         assert!(matches!(
-            Asn1Duration::decode_der(wire, &options()),
+            asn1_result(Asn1Duration::decode_der(wire, &options())),
             Err(Asn1Error::NotDer)
         ));
 
@@ -369,7 +324,7 @@ mod tests {
         let (_, value) = Asn1Time::decode(wire, &options()).unwrap();
         assert_eq!(value.as_str(), "2024-01-01T12:30+08");
         assert!(matches!(
-            Asn1Time::decode_der(wire, &options()),
+            asn1_result(Asn1Time::decode_der(wire, &options())),
             Err(Asn1Error::NotDer)
         ));
     }
@@ -377,23 +332,23 @@ mod tests {
     #[test]
     fn invalid_values_and_the_wrong_tags_are_rejected() {
         assert!(matches!(
-            Asn1Date::decode(b"\x1F\x1F\x0820230229", &options()),
+            asn1_result(Asn1Date::decode(b"\x1F\x1F\x0820230229", &options())),
             Err(Asn1Error::MalformedValue)
         ));
         assert!(matches!(
-            Asn1Date::decode(b"\x1F\x1F\x0A2024-02-29", &options()),
+            asn1_result(Asn1Date::decode(b"\x1F\x1F\x0A2024-02-29", &options())),
             Err(Asn1Error::MalformedValue)
         ));
         assert!(matches!(
-            Asn1TimeOfDay::decode(b"\x1F\x20\x06240001", &options()),
+            asn1_result(Asn1TimeOfDay::decode(b"\x1F\x20\x06240001", &options())),
             Err(Asn1Error::MalformedValue)
         ));
         assert!(matches!(
-            Asn1Date::decode(b"\x1F\x20\x06120000", &options()),
+            asn1_result(Asn1Date::decode(b"\x1F\x20\x06120000", &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
         assert!(matches!(
-            Asn1Time::decode(b"\x1F\x1F\x0820240229", &options()),
+            asn1_result(Asn1Time::decode(b"\x1F\x1F\x0820240229", &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }

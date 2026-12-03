@@ -16,7 +16,7 @@ use tc_asn1::{Asn1Oid, NamedOid};
 ///
 /// assert_eq!(SigiId::PERSONAL_DATA.oid().to_string(), "1.3.36.8.4.1");
 /// assert_eq!(SigiId::from_oid(&"1.3.36.8.1.1".parse()?), Some(SigiId::SIG_CONFORM));
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct SigiId;
 
@@ -55,7 +55,6 @@ impl SigiId {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
 
     use super::SigiId;
 
