@@ -11,14 +11,34 @@ fn is_visible(byte: u8) -> bool {
     (0x20..=0x7E).contains(&byte)
 }
 
+/// Printable ASCII, space included.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1VisibleString, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let text = Asn1VisibleString::new("Hello, World!")?;
+/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der[..2], [0x1A, 13]);
+/// assert_eq!(&der[2..], "Hello, World!".as_bytes());
+/// let (_, back) = Asn1VisibleString::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_str(), "Hello, World!");
+///
+/// // A control character is not visible.
+/// assert!(Asn1VisibleString::new("line\n").is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1VisibleString {
     text: String,
 }
 
 impl Asn1VisibleString {
+    /// The identifier octets, [`tag::VISIBLE_STRING`](crate::tag::VISIBLE_STRING).
     pub const TAG: &'static [u8] = super::tag::VISIBLE_STRING;
 
+    /// Rejects any character outside `0x20`-`0x7E`.
     pub fn new(text: &str) -> io::Result<Self> {
         if !text.bytes().all(is_visible) {
             return Err(Asn1Error::MalformedValue.into());
@@ -28,6 +48,7 @@ impl Asn1VisibleString {
         })
     }
 
+    /// The text, `0x20`-`0x7E` only.
     pub fn as_str(&self) -> &str {
         &self.text
     }

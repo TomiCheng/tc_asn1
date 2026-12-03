@@ -6,16 +6,38 @@ use crate::{
     EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
+/// A `bool` with the BOOLEAN encoding.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Boolean, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let der = EncodingOptions::DER;
+/// let options = DecodingOptions::default();
+///
+/// assert_eq!(Asn1Boolean::from(true).encode_to_vec(&der)?, [0x01, 0x01, 0xFF]);
+/// assert_eq!(Asn1Boolean::from(false).encode_to_vec(&der)?, [0x01, 0x01, 0x00]);
+///
+/// // BER takes any nonzero octet as TRUE; DER insists on FF.
+/// let (_, lenient) = Asn1Boolean::decode(&[0x01, 0x01, 0x01], &options)?;
+/// assert!(lenient.is_true());
+/// assert!(Asn1Boolean::decode_der(&[0x01, 0x01, 0x01], &options).is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Boolean(bool);
 
 impl Asn1Boolean {
+    /// The identifier octets, [`tag::BOOLEAN`](crate::tag::BOOLEAN).
     pub const TAG: &'static [u8] = super::tag::BOOLEAN;
 
+    /// Whether the value is TRUE.
     pub const fn is_true(&self) -> bool {
         self.0
     }
 
+    /// Whether the value is FALSE.
     pub const fn is_false(&self) -> bool {
         !self.0
     }

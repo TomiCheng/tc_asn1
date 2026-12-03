@@ -4,7 +4,17 @@ use super::encode_tagged::length_octets;
 use crate::asn1_error::Asn1Error;
 use crate::{Asn1Length, Asn1Reader, DecodingContext};
 
+/// Reads one complete TLV under the type's own tag, inside a decoding
+/// already in progress.
+///
+/// Every type implements this; it is what a SEQUENCE calls for each of its
+/// fields, through [`Children`](crate::Children). The tag is checked here
+/// (a mismatch is [`Asn1Error::UnexpectedTag`](crate::Asn1Error::UnexpectedTag)), the length is read and the
+/// contents are decoded, with the caller's context carrying the nesting
+/// depth and the DER flag along.
 pub trait DecodeInner: Sized {
+    /// Decodes the TLV at the start of `buff`, ignoring what follows, and
+    /// returns the number of octets it took together with the value.
     fn decode_inner(buff: &[u8], context: &mut DecodingContext) -> io::Result<(usize, Self)> {
         let mut reader = Asn1Reader::new(buff, context.options().clone());
         read_node(&mut reader)?;
@@ -12,6 +22,10 @@ pub trait DecodeInner: Sized {
         Ok((buff.len() - reader.into_inner().len(), value))
     }
 
+    /// Decodes the value `reader` is at, whose header a
+    /// [`read`](crate::Asn1Reader::read) has just given, checking its tag and
+    /// reading it to its end. Every type supplies this; reading the header
+    /// first lets a caller look at the tag before choosing the type.
     fn decode_inner_from_reader<R: Read>(
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,

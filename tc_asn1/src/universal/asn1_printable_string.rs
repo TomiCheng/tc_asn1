@@ -15,14 +15,35 @@ fn is_printable(byte: u8) -> bool {
         )
 }
 
+/// Text in the PrintableString character set.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1PrintableString, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let text = Asn1PrintableString::new("Example Corp.")?;
+/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der[..2], [0x13, 13]);
+/// assert_eq!(&der[2..], "Example Corp.".as_bytes());
+/// let (_, back) = Asn1PrintableString::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_str(), "Example Corp.");
+///
+/// // `@` is not printable: an email address needs IA5String.
+/// assert!(Asn1PrintableString::new("user@example.com").is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1PrintableString {
     text: String,
 }
 
 impl Asn1PrintableString {
+    /// The identifier octets, [`tag::PRINTABLE_STRING`](crate::tag::PRINTABLE_STRING).
     pub const TAG: &'static [u8] = super::tag::PRINTABLE_STRING;
 
+    /// Rejects any character outside the X.680 §41.4 set: letters, digits,
+    /// space and `' ( ) + , - . / : = ?`.
     pub fn new(text: &str) -> io::Result<Self> {
         if !text.bytes().all(is_printable) {
             return Err(Asn1Error::MalformedValue.into());
@@ -32,6 +53,7 @@ impl Asn1PrintableString {
         })
     }
 
+    /// The text, from the PrintableString set.
     pub fn as_str(&self) -> &str {
         &self.text
     }

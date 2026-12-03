@@ -5,11 +5,26 @@ use std::{fmt, io};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Asn1Error {
+    /// Valid BER, but not the canonical form: an indefinite length, a
+    /// non-minimal length, a written DEFAULT, a BOOLEAN TRUE other than
+    /// `FF`, an unsorted SET OF written back, and so on. Raised only when
+    /// the context enforces DER.
     NotDer,
+    /// A length or a number too big for its target: length octets beyond
+    /// `usize`, an integer beyond the primitive type asked for, an OID arc
+    /// beyond `u64`, a REAL exponent beyond the wire format.
     LengthOverflow,
+    /// The identifier is not the one the type or the field expects.
     UnexpectedTag,
+    /// The contents are not valid for the type: an INTEGER with a redundant
+    /// sign octet, a PrintableString with `@`, a February 30th, an empty
+    /// list where the schema says `SIZE (1..MAX)`.
     MalformedValue,
+    /// The value exists but the target type cannot hold it exactly: a REAL
+    /// that `f64` would round.
     InexactValue,
+    /// CER limits a primitive string to 1000 contents octets (X.690 §9.2);
+    /// larger values need the constructed type.
     PrimitiveTooLong,
 }
 

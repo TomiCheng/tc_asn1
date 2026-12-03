@@ -2,13 +2,22 @@ use std::io::{self, Write};
 
 use crate::{Asn1Writer, EncodeTagged, EncodingOptions};
 
+/// Writes a complete TLV under the type's own tag: the method a SEQUENCE
+/// calls for each of its fields and the one callers use directly.
+///
+/// The two required methods are one-liners forwarding to [`EncodeTagged`]
+/// with [`Tagged::TAG`](crate::Tagged::TAG); they are not provided because
+/// a CHOICE has no single tag and picks one per variant.
 pub trait Encode: EncodeTagged {
+    /// The whole TLV, sized by `encoded_len`.
     fn encode_to_vec(&self, rules: &EncodingOptions) -> io::Result<Vec<u8>> {
         let mut writer = Asn1Writer::new(Vec::new());
         self.encode_to_writer(rules, &mut writer)?;
         Ok(writer.into_inner())
     }
 
+    /// Writes the TLV at the start of `out` and returns the count; `out`
+    /// shorter than `encoded_len` is `io::ErrorKind::WriteZero`.
     fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> io::Result<usize> {
         let total = out.len();
         let mut rest = out;
@@ -18,8 +27,13 @@ pub trait Encode: EncodeTagged {
         Ok(total - rest.len())
     }
 
+    /// The total TLV length under `rules`.
     fn encoded_len(&self, rules: &EncodingOptions) -> u64;
 
+    /// Writes the whole TLV through `out`, such as to a file or a socket, the
+    /// parts as they are produced. An encoding failure is
+    /// `io::ErrorKind::InvalidData` carrying the [`Asn1Error`](crate::Asn1Error); a write failure
+    /// is the writer's own error, and the output may then end inside the value.
     fn encode_to_writer<W: Write>(
         &self,
         rules: &EncodingOptions,

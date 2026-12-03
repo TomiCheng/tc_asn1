@@ -7,14 +7,34 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// Text in 7-bit ASCII.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Ia5String, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let text = Asn1Ia5String::new("user@example.com")?;
+/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der[..2], [0x16, 16]);
+/// assert_eq!(&der[2..], "user@example.com".as_bytes());
+/// let (_, back) = Asn1Ia5String::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_str(), "user@example.com");
+///
+/// // Anything above 0x7F is out; use UTF8String.
+/// assert!(Asn1Ia5String::new("café").is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1Ia5String {
     text: String,
 }
 
 impl Asn1Ia5String {
+    /// The identifier octets, [`tag::IA5_STRING`](crate::tag::IA5_STRING).
     pub const TAG: &'static [u8] = super::tag::IA5_STRING;
 
+    /// Rejects any non-ASCII character.
     pub fn new(text: &str) -> io::Result<Self> {
         if !text.is_ascii() {
             return Err(Asn1Error::MalformedValue.into());
@@ -24,6 +44,7 @@ impl Asn1Ia5String {
         })
     }
 
+    /// The text, ASCII only.
     pub fn as_str(&self) -> &str {
         &self.text
     }

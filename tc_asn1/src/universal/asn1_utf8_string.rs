@@ -7,20 +7,40 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// Any Unicode text, written as UTF-8.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Utf8String, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let text = Asn1Utf8String::new("caf\u{e9}");
+/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x0C, 0x05, b'c', b'a', b'f', 0xC3, 0xA9]);
+/// let (_, back) = Asn1Utf8String::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_str(), "caf\u{e9}");
+///
+/// // Octets that are not UTF-8 are rejected.
+/// assert!(Asn1Utf8String::decode(&[0x0C, 0x01, 0xFF], &DecodingOptions::default()).is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1Utf8String {
     text: String,
 }
 
 impl Asn1Utf8String {
+    /// The identifier octets, [`tag::UTF8_STRING`](crate::tag::UTF8_STRING).
     pub const TAG: &'static [u8] = super::tag::UTF8_STRING;
 
+    /// Copies the text.
     pub fn new(text: &str) -> Self {
         Self {
             text: String::from(text),
         }
     }
 
+    /// The text.
     pub fn as_str(&self) -> &str {
         &self.text
     }

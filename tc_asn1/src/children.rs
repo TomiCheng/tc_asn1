@@ -35,6 +35,7 @@ impl<'a, 'b> Children<'a, 'b> {
         })
     }
 
+    /// The context at this depth, for decoding an element by hand.
     pub fn context(&mut self) -> &mut DecodingContext {
         self.scope.context()
     }
@@ -47,6 +48,8 @@ impl<'a, 'b> Children<'a, 'b> {
         Ok(self.lookahead)
     }
 
+    /// A required field: the next element as a `T`;
+    /// `io::ErrorKind::UnexpectedEof` when there is none.
     pub fn get<T: DecodeInner>(&mut self) -> io::Result<T> {
         self.required()?.decode_as(self.context())
     }
@@ -85,6 +88,11 @@ impl<'a, 'b> Children<'a, 'b> {
         self.unwrap_explicit(wrapper)
     }
 
+    /// A `[n] EXPLICIT T OPTIONAL` field, `tag` being the wrapper's
+    /// identifier octets (`[0xA0]` for `[0]`): the value inside when the
+    /// next element carries that tag, `None` otherwise, leaving the element
+    /// for the next field. The wrapper must hold exactly one element.
+    /// Variable time: branches only on the encoding structure.
     pub fn get_explicit_opt<T: DecodeInner>(
         &mut self,
         tag: impl AsRef<[u8]>,
@@ -95,6 +103,10 @@ impl<'a, 'b> Children<'a, 'b> {
         }
     }
 
+    /// [`get_explicit_opt`](Self::get_explicit_opt) for a field with a
+    /// DEFAULT: `default` when the wrapper is absent. Under DER a written
+    /// value equal to the default is `NotDer` (X.690 §11.5).
+    /// Variable time: branches only on the encoding structure.
     pub fn get_explicit_default<T: DecodeInner + PartialEq>(
         &mut self,
         tag: impl AsRef<[u8]>,
@@ -111,6 +123,11 @@ impl<'a, 'b> Children<'a, 'b> {
         T::decode_content(element.value(), self.context())
     }
 
+    /// A `[n] IMPLICIT T OPTIONAL` field, `tag` being the identifier octets
+    /// that replace `T`'s own (`[0x81]` for `[1]` on a primitive type): the
+    /// contents decoded as `T` when the next element carries that tag,
+    /// `None` otherwise, leaving the element for the next field.
+    /// Variable time: branches only on the encoding structure.
     pub fn get_implicit_opt<T: DecodeContent>(
         &mut self,
         tag: impl AsRef<[u8]>,
@@ -121,6 +138,11 @@ impl<'a, 'b> Children<'a, 'b> {
         }
     }
 
+    /// [`get_implicit_opt`](Self::get_implicit_opt) for a field with a
+    /// DEFAULT: `default` when the field is absent, leaving a nonmatching
+    /// element for the next field. Under DER a written value equal to the
+    /// default is `NotDer` (X.690 §11.5).
+    /// Variable time: branches only on the encoding structure.
     pub fn get_implicit_default<T: DecodeContent + PartialEq>(
         &mut self,
         tag: impl AsRef<[u8]>,
@@ -138,6 +160,7 @@ impl<'a, 'b> Children<'a, 'b> {
         }
     }
 
+    /// Every remaining element as a `T`, in order.
     pub fn collect_all<T: DecodeInner>(&mut self) -> io::Result<Vec<T>> {
         let mut items = Vec::new();
         while let Some(child) = self.next() {

@@ -7,14 +7,51 @@ use crate::{
     EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
+/// An INTEGER of any size, kept as its two's-complement content octets.
+///
+/// Built from a primitive integer with `From`, from a big-endian magnitude
+/// with [`from_unsigned_bytes`](Self::from_unsigned_bytes) or from content
+/// octets with [`from_der_bytes`](Self::from_der_bytes); read back with
+/// `TryFrom<&Asn1Integer>` for the primitive types,
+/// [`as_unsigned_bytes`](Self::as_unsigned_bytes) for a magnitude and the
+/// `Display`, `LowerHex` and `UpperHex` formats.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Integer, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let der = EncodingOptions::DER;
+///
+/// // Small values take the fewest octets; the sign bit decides how many.
+/// assert_eq!(Asn1Integer::from(127).encode_to_vec(&der)?, [0x02, 0x01, 0x7F]);
+/// assert_eq!(Asn1Integer::from(128).encode_to_vec(&der)?, [0x02, 0x02, 0x00, 0x80]);
+/// assert_eq!(Asn1Integer::from(-128).encode_to_vec(&der)?, [0x02, 0x01, 0x80]);
+///
+/// // A serial number is built from its magnitude and read back in any base.
+/// let serial = Asn1Integer::from_unsigned_bytes(&[0x04, 0x00, 0x00, 0x00, 0x00, 0x01, 0x15, 0x4b]);
+/// assert_eq!(serial.to_string(), "288230376151782731");
+/// assert_eq!(format!("{serial:x}"), "40000000001154b");
+/// assert_eq!(u64::try_from(&serial)?, 288_230_376_151_782_731);
+///
+/// // Too big for the asked type is an error, not a truncation.
+/// assert!(u32::try_from(&serial).is_err());
+///
+/// let (_, back) = Asn1Integer::decode(&serial.encode_to_vec(&der)?, &DecodingOptions::default())?;
+/// assert_eq!(back, serial);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Integer {
     value: Vec<u8>,
 }
 
 impl Asn1Integer {
+    /// The identifier octets, [`tag::INTEGER`](crate::tag::INTEGER).
     pub const TAG: &'static [u8] = super::tag::INTEGER;
 
+    /// From content octets: empty or with a redundant sign octet is
+    /// `MalformedValue`. Variable time: branches on the first two octets.
     pub fn from_der_bytes(bytes: &[u8]) -> io::Result<Self> {
         validate_integer_octets(bytes)?;
         Ok(Self {
@@ -22,6 +59,10 @@ impl Asn1Integer {
         })
     }
 
+    /// A non-negative value from its big-endian magnitude: leading zeros
+    /// are dropped and a `00` is put in front when the high bit is set,
+    /// so `[]`, `[00]` and `[00 00]` are all zero. Variable time: scans the
+    /// leading zeros.
     pub fn from_unsigned_bytes(magnitude: &[u8]) -> Self {
         let start = magnitude
             .iter()
@@ -42,14 +83,19 @@ impl Asn1Integer {
         }
     }
 
+    /// The content octets: two's complement, never empty.
     pub fn as_bytes(&self) -> &[u8] {
         &self.value
     }
 
+    /// Whether the value is below zero: the high bit of the first octet.
     pub fn is_negative(&self) -> bool {
         self.value[0] & 0x80 != 0
     }
 
+    /// The big-endian magnitude without the sign octet, `[00]` for zero;
+    /// a negative value is `MalformedValue`. What a modulus or a serial
+    /// number is usually wanted as. Variable time: branches on the sign.
     pub fn as_unsigned_bytes(&self) -> io::Result<&[u8]> {
         if self.is_negative() {
             return Err(malformed());

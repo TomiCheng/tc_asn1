@@ -18,6 +18,7 @@ pub struct Asn1Constructed<T> {
 }
 
 impl<T> Asn1Constructed<T> {
+    /// `tag` is a complete identifier; its constructed bit is set if missing.
     pub fn new(tag: &[u8], items: Vec<T>) -> Self {
         Self {
             tag: constructed_tag(tag),
@@ -25,14 +26,17 @@ impl<T> Asn1Constructed<T> {
         }
     }
 
+    /// The identifier, constructed bit set.
     pub fn tag(&self) -> &[u8] {
         &self.tag
     }
 
+    /// The elements in the stored order.
     pub fn items(&self) -> &[T] {
         &self.items
     }
 
+    /// [`items`](Self::items), owned.
     pub fn into_items(self) -> Vec<T> {
         self.items
     }

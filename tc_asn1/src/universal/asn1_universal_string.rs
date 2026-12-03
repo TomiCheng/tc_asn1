@@ -7,20 +7,37 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// Any Unicode text, written as UCS-4.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1UniversalString, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let text = Asn1UniversalString::new("A\u{1F600}");
+/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x1C, 0x08, 0x00, 0x00, 0x00, 0x41, 0x00, 0x01, 0xF6, 0x00]);
+/// let (_, back) = Asn1UniversalString::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_str(), "A\u{1F600}");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1UniversalString {
     text: String,
 }
 
 impl Asn1UniversalString {
+    /// The identifier octets, [`tag::UNIVERSAL_STRING`](crate::tag::UNIVERSAL_STRING).
     pub const TAG: &'static [u8] = super::tag::UNIVERSAL_STRING;
 
+    /// Copies the text; every `char` is a UCS-4 value, so nothing is rejected.
     pub fn new(text: &str) -> Self {
         Self {
             text: String::from(text),
         }
     }
 
+    /// The text.
     pub fn as_str(&self) -> &str {
         &self.text
     }

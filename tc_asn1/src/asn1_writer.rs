@@ -4,6 +4,46 @@ use crate::Asn1Length;
 
 const MAX_TAG_LEN: usize = 6;
 
+/// Writes values to `W`, a file, a socket or any other [`std::io::Write`],
+/// one node at a time.
+///
+/// [`begin`](Self::begin) opens a constructed value and [`end`](Self::end)
+/// closes it, writing the end-of-contents octets for an indefinite length;
+/// [`primitive`](Self::primitive) writes the header of a primitive value and
+/// [`value`](Self::value) its contents, in as many pieces as needed. So a
+/// value larger than memory can be written part by part, and the encode
+/// traits write through the same writer.
+///
+/// The writer keeps the nesting itself and checks the lengths it is given:
+/// contents past a stated length are refused at once, and contents short of
+/// it at the next `begin`, `primitive` or `end`. Otherwise it writes what it
+/// is told and takes no [`EncodingOptions`](crate::EncodingOptions): choosing
+/// the length forms the rules require is the caller's part. Misuse, such as a
+/// malformed tag, a primitive with an indefinite length, an `end` with
+/// nothing open or a length that disagrees with what is written, is
+/// `io::ErrorKind::InvalidInput` and writes nothing; a failure of the writer
+/// underneath is its own error. Variable time, for public values only: it
+/// branches on the structure.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Integer, Asn1Length, Asn1Writer, Encode, EncodingOptions};
+///
+/// let mut writer = Asn1Writer::new(Vec::new());
+/// writer.begin(&[0x30], Asn1Length::Indefinite)?; // SEQUENCE
+/// Asn1Integer::from(5).encode_to_writer(&EncodingOptions::BER, &mut writer)?;
+/// writer.primitive(&[0x04], Asn1Length::Definite(5))?; // OCTET STRING, in pieces
+/// writer.value(b"he")?;
+/// writer.value(b"llo")?;
+/// writer.end()?;
+///
+/// assert_eq!(
+///     writer.into_inner(),
+///     [0x30, 0x80, 0x02, 0x01, 0x05, 0x04, 0x05, b'h', b'e', b'l', b'l', b'o', 0x00, 0x00]
+/// );
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub struct Asn1Writer<W: Write> {
     inner: W,
     levels: Vec<Option<u64>>,
@@ -12,6 +52,7 @@ pub struct Asn1Writer<W: Write> {
 }
 
 impl<W: Write> Asn1Writer<W> {
+    /// A writer to `inner`, at the top level. Constant time.
     pub fn new(inner: W) -> Self {
         Self {
             inner,
@@ -21,10 +62,16 @@ impl<W: Write> Asn1Writer<W> {
         }
     }
 
+    /// Gives back the writer underneath, without flushing it or checking that
+    /// every value is closed. Constant time.
     pub fn into_inner(self) -> W {
         self.inner
     }
 
+    /// Writes the identifier octets `tag`, which must have the constructed bit,
+    /// and `len`, and opens the value: its contents follow until
+    /// [`end`](Self::end). A definite `len` is the exact count of contents
+    /// octets to come. Variable time, for public values only.
     pub fn begin(&mut self, tag: &[u8], len: Asn1Length) -> io::Result<()> {
         self.header(tag, true, len)?;
         self.levels.push(match len {
@@ -34,6 +81,9 @@ impl<W: Write> Asn1Writer<W> {
         Ok(())
     }
 
+    /// Writes the identifier octets `tag`, which must be primitive, and a
+    /// definite `len`; the contents follow with [`value`](Self::value). An
+    /// indefinite `len` is refused. Variable time, for public values only.
     pub fn primitive(&mut self, tag: &[u8], len: Asn1Length) -> io::Result<()> {
         self.header(tag, false, len)?;
         if let Asn1Length::Definite(len) = len {
@@ -42,6 +92,10 @@ impl<W: Write> Asn1Writer<W> {
         Ok(())
     }
 
+    /// Writes `buf` as contents of the value [`primitive`](Self::primitive)
+    /// started; it can be called as often as needed until the stated length is
+    /// reached. More than the length is `io::ErrorKind::InvalidInput` and
+    /// writes nothing. Variable time: branches only on the lengths.
     pub fn value(&mut self, buf: &[u8]) -> io::Result<()> {
         if buf.len() as u64 > self.pending {
             return Err(misuse("value longer than its length"));
@@ -51,6 +105,10 @@ impl<W: Write> Asn1Writer<W> {
         Ok(())
     }
 
+    /// Flushes the writer underneath, pushing out what is written so far,
+    /// also while a value is still open, as for contents streamed to a peer.
+    /// It checks nothing about the values. Variable time, for public values
+    /// only.
     pub fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
     }
@@ -61,6 +119,10 @@ impl<W: Write> Asn1Writer<W> {
         self.put(encoded)
     }
 
+    /// Closes the value the last open [`begin`](Self::begin) started: writes
+    /// `00 00` for an indefinite length and checks that a definite one is
+    /// complete. With nothing open or with contents still owed it is
+    /// `io::ErrorKind::InvalidInput`. Variable time, for public values only.
     pub fn end(&mut self) -> io::Result<()> {
         self.check_pending()?;
         match self.levels.pop() {

@@ -19,18 +19,34 @@ pub struct Asn1BitStringWriter<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[
 }
 
 impl<W: Write, A: BorrowMut<Asn1Writer<W>>> Asn1BitStringWriter<W, A> {
+    /// The size of the buffer [`with_writer`](Self::with_writer) and
+    /// [`with_tag`](Self::with_tag) allocate, 1000 octets.
     pub const DEFAULT_BUFFER_SIZE: usize = 1000;
 
+    /// [`new`](Self::new) for a BIT STRING, `23`, with a buffer of
+    /// [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets it
+    /// allocates. Variable time, for public values only.
     pub fn with_writer(writer: A) -> io::Result<Self> {
         Self::with_tag(writer, &[0x23])
     }
 
+    /// [`new`](Self::new) under the constructed identifier octets `tag`, with
+    /// a buffer of [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets
+    /// it allocates. Variable time, for public values only.
     pub fn with_tag(writer: A, tag: &[u8]) -> io::Result<Self> {
         Self::new(writer, tag, vec![0u8; Self::DEFAULT_BUFFER_SIZE])
     }
 }
 
 impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Asn1BitStringWriter<W, A, B> {
+    /// Writes the constructed identifier octets `tag` and an indefinite
+    /// length as the next value of `writer`: `23` for a BIT STRING, or a
+    /// context tag such as `A1` for an IMPLICIT one. Segments of up to the
+    /// size of `buffer` follow, universal BIT STRINGs whatever `tag` is.
+    ///
+    /// With a `tag` that is not constructed, or with an empty `buffer`, it is
+    /// `io::ErrorKind::InvalidInput` and nothing is written; other refusals are
+    /// those of [`Asn1Writer::begin`]. Variable time, for public values only.
     pub fn new(mut writer: A, tag: &[u8], mut buffer: B) -> io::Result<Self> {
         if tag.first().is_none_or(|first| first & 0x20 == 0) {
             return Err(refused(

@@ -33,15 +33,19 @@ fn valid_label(label: &str) -> bool {
 }
 
 macro_rules! iri {
-    ($name:ident, $tag:ident, $absolute:literal) => {
+    ($name:ident, $tag:ident, $absolute:literal, $doc:literal) => {
+        #[doc = $doc]
         #[derive(Clone, Debug, Eq, PartialEq, Hash)]
         pub struct $name {
             text: String,
         }
 
         impl $name {
+            #[doc = concat!("The identifier octets, [`tag::", stringify!($tag), "`](crate::tag::", stringify!($tag), ").")]
             pub const TAG: &'static [u8] = tag::$tag;
 
+            /// Validates the path and every label, then copies the text.
+            /// Variable time: branches on the characters and path length.
             pub fn new(text: &str) -> io::Result<Self> {
                 let labels = if $absolute {
                     text.strip_prefix('/').ok_or(Asn1Error::MalformedValue)?
@@ -56,6 +60,7 @@ macro_rules! iri {
                 })
             }
 
+            /// The raw UTF-8 path; no registry lookup or A-label conversion.
             pub fn as_str(&self) -> &str {
                 &self.text
             }
@@ -101,8 +106,53 @@ macro_rules! iri {
     };
 }
 
-iri!(Asn1OidIri, OID_IRI, true);
-iri!(Asn1RelativeOidIri, RELATIVE_OID_IRI, false);
+iri!(
+    Asn1OidIri,
+    OID_IRI,
+    true,
+    r#"An absolute OID path starting with `/`; not a general URL.
+
+# Examples
+
+```
+use tc_asn1::{Asn1OidIri, Decode, DecodingOptions, Encode, EncodingOptions};
+
+let oid = Asn1OidIri::new("/ISO/Registration_Authority/19785.CBEFF")?;
+assert!(oid.as_str().starts_with("/ISO/"));
+
+// The contents are the UTF-8 text itself; a tag over 30 takes two octets.
+let der = oid.encode_to_vec(&EncodingOptions::DER)?;
+assert_eq!(&der[..4], &[0x1F, 0x23, 0x27, b'/']);
+let (_, back) = Asn1OidIri::decode(&der, &DecodingOptions::default())?;
+assert_eq!(back, oid);
+
+// An integer label may not have a leading zero, and the path must be absolute.
+assert!(Asn1OidIri::new("/ISO/01").is_err());
+assert!(Asn1OidIri::new("ISO/1").is_err());
+# Ok::<(), std::io::Error>(())
+```"#
+);
+iri!(
+    Asn1RelativeOidIri,
+    RELATIVE_OID_IRI,
+    false,
+    r#"A relative OID path without the leading `/`.
+
+# Examples
+
+```
+use tc_asn1::{Asn1RelativeOidIri, Encode, EncodingOptions};
+
+let oid = Asn1RelativeOidIri::new("\u{53F0}\u{5317}/0/TLV-encoded")?;
+assert_eq!(oid.as_str(), "\u{53F0}\u{5317}/0/TLV-encoded");
+let der = oid.encode_to_vec(&EncodingOptions::DER)?;
+assert_eq!(der[..2], [0x1F, 0x24]);
+
+// A leading `/` would make it absolute.
+assert!(Asn1RelativeOidIri::new("/\u{53F0}\u{5317}").is_err());
+# Ok::<(), std::io::Error>(())
+```"#
+);
 
 #[cfg(test)]
 mod tests {

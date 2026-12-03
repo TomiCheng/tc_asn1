@@ -6,14 +6,36 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// An ENUMERATED value, kept as its two's-complement content octets.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Enumerated, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// // CRLReason keyCompromise(1), as an extension would carry it.
+/// let reason = Asn1Enumerated::from(1u64);
+/// let der = reason.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x0A, 0x01, 0x01]);
+///
+/// let (_, back) = Asn1Enumerated::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(u64::try_from(&back)?, 1);
+///
+/// // The same octets under the INTEGER tag are a different type.
+/// assert!(Asn1Enumerated::decode(&[0x02, 0x01, 0x01], &DecodingOptions::default()).is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Enumerated {
     value: Vec<u8>,
 }
 
 impl Asn1Enumerated {
+    /// The identifier octets, [`tag::ENUMERATED`](crate::tag::ENUMERATED).
     pub const TAG: &'static [u8] = super::tag::ENUMERATED;
 
+    /// From content octets: empty or with a redundant sign octet is
+    /// `MalformedValue`. Variable time: branches on the first two octets.
     pub fn from_der_bytes(bytes: &[u8]) -> io::Result<Self> {
         validate_integer_octets(bytes)?;
         Ok(Self {
@@ -21,6 +43,7 @@ impl Asn1Enumerated {
         })
     }
 
+    /// The content octets: two's complement, never empty.
     pub fn as_bytes(&self) -> &[u8] {
         &self.value
     }

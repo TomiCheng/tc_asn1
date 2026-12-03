@@ -9,14 +9,36 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// An OBJECT IDENTIFIER, kept as its content octets.
+///
+/// Ordering and hashing are by those octets, which makes the type a map
+/// key; the order is not the numeric order of the arcs.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Oid, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let oid: Asn1Oid = "1.2.840.113549.1.1.1".parse()?;   // rsaEncryption
+/// let der = oid.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x06, 0x09, 0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]);
+///
+/// let (_, back) = Asn1Oid::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.to_string(), "1.2.840.113549.1.1.1");
+/// assert_eq!(back.arcs().collect::<Vec<_>>(), [1, 2, 840, 113549, 1, 1, 1]);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1Oid {
     bytes: Vec<u8>,
 }
 
 impl Asn1Oid {
+    /// The identifier octets, [`tag::OBJECT_IDENTIFIER`](crate::tag::OBJECT_IDENTIFIER).
     pub const TAG: &'static [u8] = super::tag::OBJECT_IDENTIFIER;
 
+    /// From content octets: empty, a subidentifier starting with `80`, an
+    /// incomplete one or one beyond `u64` is an error.
     pub fn from_der_bytes(bytes: &[u8]) -> io::Result<Self> {
         validate_base128(bytes)?;
         Ok(Self {
@@ -24,6 +46,9 @@ impl Asn1Oid {
         })
     }
 
+    /// From arcs such as `[1, 2, 840, 113549, 1, 1, 1]`. At least two are
+    /// needed; the first is 0, 1 or 2, and under 0 and 1 the second is
+    /// below 40, else `MalformedValue`.
     pub fn from_arcs(arcs: &[u64]) -> io::Result<Self> {
         let [first, second, rest @ ..] = arcs else {
             return Err(Asn1Error::MalformedValue.into());
@@ -44,10 +69,12 @@ impl Asn1Oid {
         Ok(Self { bytes })
     }
 
+    /// The content octets: the base-128 subidentifiers.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
+    /// The arcs, the first subidentifier split back into two.
     pub fn arcs(&self) -> Arcs<'_> {
         Arcs {
             rest: &self.bytes,
@@ -57,6 +84,7 @@ impl Asn1Oid {
     }
 }
 
+/// The iterator from [`Asn1Oid::arcs`].
 pub struct Arcs<'a> {
     rest: &'a [u8],
     pending: Option<u64>,
@@ -101,6 +129,32 @@ impl Iterator for Arcs<'_> {
     }
 }
 
+/// An OID fixed at compile time, with its dotted form and a name: the
+/// building block of constant tables such as attribute types or key
+/// purposes. Comparing one against a decoded [`Asn1Oid`] works on the DER
+/// content octets and allocates nothing.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Oid, NamedOid};
+///
+/// struct KeyPurpose;
+/// impl KeyPurpose {
+///     pub const SERVER_AUTH: NamedOid =
+///         NamedOid::new(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01], "1.3.6.1.5.5.7.3.1", "serverAuth");
+///     pub const CLIENT_AUTH: NamedOid =
+///         NamedOid::new(&[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02], "1.3.6.1.5.5.7.3.2", "clientAuth");
+///     pub const ALL: &[NamedOid] = &[Self::SERVER_AUTH, Self::CLIENT_AUTH];
+/// }
+///
+/// let decoded: Asn1Oid = "1.3.6.1.5.5.7.3.2".parse()?;
+/// assert_eq!(NamedOid::find(KeyPurpose::ALL, &decoded), Some(KeyPurpose::CLIENT_AUTH));
+/// assert!(KeyPurpose::CLIENT_AUTH == decoded);
+/// assert_eq!(KeyPurpose::CLIENT_AUTH.to_string(), "clientAuth");
+/// assert_eq!(KeyPurpose::SERVER_AUTH.oid().to_string(), "1.3.6.1.5.5.7.3.1");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct NamedOid {
     der: &'static [u8],
@@ -109,6 +163,9 @@ pub struct NamedOid {
 }
 
 impl NamedOid {
+    /// `der` is the content octets of the OBJECT IDENTIFIER. Panics if they
+    /// are not a valid encoding, which in a `const` is a compile error.
+    /// The dotted form is not checked against them.
     pub const fn new(der: &'static [u8], dotted: &'static str, name: &'static str) -> Self {
         assert!(
             is_base128(der),
@@ -117,24 +174,30 @@ impl NamedOid {
         Self { der, dotted, name }
     }
 
+    /// The OID as an owned [`Asn1Oid`].
     pub fn oid(&self) -> Asn1Oid {
         Asn1Oid {
             bytes: self.der.to_vec(),
         }
     }
 
+    /// The DER content octets.
     pub const fn as_der(&self) -> &'static [u8] {
         self.der
     }
 
+    /// The OID in dotted form.
     pub const fn dotted(&self) -> &'static str {
         self.dotted
     }
 
+    /// The name, such as `rsaEncryption`.
     pub const fn name(&self) -> &'static str {
         self.name
     }
 
+    /// The entry of `table` with this OID, if any.
+    /// Variable time; for public values.
     pub fn find(table: &[Self], oid: &Asn1Oid) -> Option<Self> {
         table
             .iter()
@@ -142,6 +205,8 @@ impl NamedOid {
             .find(|entry| entry.der == oid.as_bytes())
     }
 
+    /// The entry of `table` with this name, ASCII case ignored.
+    /// Variable time; for public values.
     pub fn find_by_name(table: &[Self], name: &str) -> Option<Self> {
         table
             .iter()

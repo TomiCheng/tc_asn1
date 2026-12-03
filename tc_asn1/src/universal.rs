@@ -25,6 +25,8 @@ mod cer_common;
 mod date_time;
 mod integer_octets;
 mod real_number;
+/// The identifier octets of the universal types, one constant each; the
+/// `CONSTRUCTED_` ones carry the constructed bit, for the segmented forms.
 pub mod tag;
 mod time_value;
 mod universal_type;

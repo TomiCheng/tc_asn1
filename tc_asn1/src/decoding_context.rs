@@ -2,6 +2,37 @@ use std::io;
 
 use crate::DecodingOptions;
 
+/// What a decoding in progress knows: the [`DecodingOptions`] with the
+/// limits, how deep in constructed values it currently is and whether the
+/// DER rules are being enforced.
+///
+/// One context is created per standalone [`Decode`](crate::Decode) call
+/// and threaded through every [`DecodeInner`](crate::DecodeInner) below
+/// it; a caller decoding piece by piece creates its own. Both the depth and
+/// the DER flag are scoped: [`Asn1Ref::children`](crate::Asn1Ref::children)
+/// raises the depth for as long as the children are being read, and
+/// [`enter_der`](Self::enter_der) raises the DER flag for as long as the
+/// returned guard lives. Either is restored when its guard drops, on the
+/// error path as well, so a `?` inside a nested decode cannot leave the
+/// context in the inner state.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Boolean, DecodeInner, DecodingContext, DecodingOptions};
+///
+/// // A BER context accepts `01 01 01` as TRUE; DER writes TRUE only as FF.
+/// let mut context = DecodingContext::new(DecodingOptions::default());
+/// assert!(Asn1Boolean::decode_inner(&[0x01, 0x01, 0x01], &mut context).is_ok());
+///
+/// // A value that must be DER, such as an extension's contents, is read
+/// // under a guard; the context is BER again once the guard is gone.
+/// {
+///     let mut der = context.enter_der();
+///     assert!(Asn1Boolean::decode_inner(&[0x01, 0x01, 0x01], der.context()).is_err());
+/// }
+/// assert!(!context.is_der());
+/// ```
 #[derive(Debug)]
 pub struct DecodingContext {
     options: DecodingOptions,
@@ -10,6 +41,7 @@ pub struct DecodingContext {
 }
 
 impl DecodingContext {
+    /// A context that accepts any BER, at depth 0.
     pub const fn new(options: DecodingOptions) -> Self {
         Self {
             options,
@@ -18,6 +50,7 @@ impl DecodingContext {
         }
     }
 
+    /// A context that applies the DER rules from the start.
     pub const fn new_der(options: DecodingOptions) -> Self {
         Self {
             options,
@@ -26,14 +59,20 @@ impl DecodingContext {
         }
     }
 
+    /// The limits every decode below checks against.
     pub const fn options(&self) -> &DecodingOptions {
         &self.options
     }
 
+    /// The number of constructed values currently open above the point
+    /// being decoded, 0 at the outermost TLV. Bounded by
+    /// [`DecodingOptions::depth`].
     pub const fn depth(&self) -> u32 {
         self.depth
     }
 
+    /// Whether a non-canonical encoding is [`Asn1Error::NotDer`](crate::Asn1Error::NotDer) here
+    /// rather than accepted.
     pub const fn is_der(&self) -> bool {
         self.is_der
     }
@@ -53,6 +92,10 @@ impl DecodingContext {
         })
     }
 
+    /// Enforces DER until the returned guard drops, then restores whatever
+    /// the flag was: for a value the surrounding structure requires to be
+    /// DER, such as the contents of an X.509 extension. Nesting guards is
+    /// fine; there is no way to turn DER off inside a DER context.
     pub fn enter_der(&mut self) -> DerScope<'_> {
         let old_value = self.is_der;
         self.is_der = true;
@@ -80,16 +123,20 @@ impl Drop for DepthScope<'_> {
     }
 }
 
+/// The guard from [`DecodingContext::enter_der`]: the context is DER while
+/// it lives and back to its previous setting when it drops.
 pub struct DerScope<'c> {
     context: &'c mut DecodingContext,
     old_value: bool,
 }
 
 impl DerScope<'_> {
+    /// The context to pass to the decodes that must be DER.
     pub fn context(&mut self) -> &mut DecodingContext {
         self.context
     }
 
+    /// The limits every decode below checks against.
     pub fn options(&self) -> &DecodingOptions {
         self.context.options()
     }

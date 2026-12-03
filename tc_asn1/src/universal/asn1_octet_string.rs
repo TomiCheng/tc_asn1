@@ -6,20 +6,40 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// Arbitrary octets, the carrier of every opaque value from a key
+/// identifier to a whole encoded structure inside an extension.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1OctetString, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let value = Asn1OctetString::new(&[0xDE, 0xAD, 0xBE, 0xEF]);
+/// let der = value.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x04, 0x04, 0xDE, 0xAD, 0xBE, 0xEF]);
+///
+/// let (_, back) = Asn1OctetString::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_bytes(), [0xDE, 0xAD, 0xBE, 0xEF]);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Asn1OctetString {
     bytes: Vec<u8>,
 }
 
 impl Asn1OctetString {
+    /// The identifier octets, [`tag::OCTET_STRING`](crate::tag::OCTET_STRING).
     pub const TAG: &'static [u8] = super::tag::OCTET_STRING;
 
+    /// Copies the octets; [`From<Vec<u8>>`](#impl-From<Vec<u8>>-for-Asn1OctetString)
+    /// takes them without copying.
     pub fn new(bytes: &[u8]) -> Self {
         Self {
             bytes: bytes.to_vec(),
         }
     }
 
+    /// The octets.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }

@@ -7,6 +7,34 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// A bit string of any length, kept as packed octets plus the count of
+/// unused bits in the last one.
+///
+/// Whole octets, such as a public key or a signature, come from
+/// [`from_bytes`](Self::from_bytes); a bit count that is not a multiple of
+/// eight, such as a flag set, from [`from_bits`](Self::from_bits).
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1BitString, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// // Three bits, 101: one data octet with five unused bits.
+/// let flags = Asn1BitString::from_bits(&[0b1010_0000], 3);
+/// assert_eq!(flags.bit_len(), 3);
+/// assert!(flags.bit(0) && !flags.bit(1) && flags.bit(2));
+/// assert!(!flags.bit(3));   // past the end is never set
+///
+/// let der = flags.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x03, 0x02, 0x05, 0xA0]);
+/// let (_, back) = Asn1BitString::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back, flags);
+///
+/// // Whole octets have no unused bits.
+/// let key = Asn1BitString::from_bytes(&[0x12, 0x34]);
+/// assert_eq!((key.unused_bits(), key.bit_len()), (0, 16));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1BitString {
     unused_bits: u8,
@@ -14,8 +42,10 @@ pub struct Asn1BitString {
 }
 
 impl Asn1BitString {
+    /// The identifier octets, [`tag::BIT_STRING`](crate::tag::BIT_STRING).
     pub const TAG: &'static [u8] = super::tag::BIT_STRING;
 
+    /// Every bit of `bytes`, no unused bits.
     pub fn from_bytes(bytes: &[u8]) -> Self {
         Self {
             unused_bits: 0,
@@ -23,6 +53,10 @@ impl Asn1BitString {
         }
     }
 
+    /// The first `bit_len` bits of `bytes`, most significant bit of the
+    /// first octet first. Octets past the last needed one are dropped and
+    /// the unused bits of the last one are cleared; a `bit_len` beyond
+    /// `bytes` is clamped to what is there.
     pub fn from_bits(bytes: &[u8], bit_len: usize) -> Self {
         let byte_len = bit_len.div_ceil(8).min(bytes.len());
         let bit_len = bit_len.min(byte_len * 8);
@@ -32,18 +66,23 @@ impl Asn1BitString {
         Self { unused_bits, bytes }
     }
 
+    /// The packed bits; the unused bits of the last octet are zero.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
+    /// 0 to 7, and 0 when there are no octets.
     pub fn unused_bits(&self) -> u8 {
         self.unused_bits
     }
 
+    /// The number of bits, the unused ones excluded.
     pub fn bit_len(&self) -> usize {
         self.bytes.len() * 8 - usize::from(self.unused_bits)
     }
 
+    /// Bit `index` counted from the most significant bit of the first
+    /// octet; `false` past [`bit_len`](Self::bit_len).
     pub fn bit(&self, index: usize) -> bool {
         index < self.bit_len() && self.bytes[index / 8] & (0x80 >> (index % 8)) != 0
     }

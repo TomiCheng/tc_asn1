@@ -11,6 +11,27 @@ use crate::{
     EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
+/// A homogeneous SET OF. Construction and decoding keep the given order; CER
+/// and DER write the members sorted by their encodings (X.690 §11.6), BER
+/// writes them as stored.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Integer, Asn1SetOf, Encode, EncodingOptions};
+///
+/// let set = Asn1SetOf::new(vec![Asn1Integer::from(2), Asn1Integer::from(1)]);
+///
+/// // DER sorts by encoding; BER writes the members as given.
+/// let der = set.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x31, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02]);
+/// let ber = set.encode_to_vec(&EncodingOptions::BER)?;
+/// assert_eq!(ber, [0x31, 0x06, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01]);
+///
+/// // The order is not part of the value.
+/// assert_eq!(set, Asn1SetOf::new(vec![Asn1Integer::from(1), Asn1Integer::from(2)]));
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct Asn1SetOf<T> {
     members: Vec<T>,
@@ -36,16 +57,21 @@ impl<T: Encode> Hash for Asn1SetOf<T> {
 }
 
 impl<T> Asn1SetOf<T> {
+    /// The identifier octets, [`tag::SET`](crate::tag::SET).
     pub const TAG: &'static [u8] = super::tag::SET;
 
+    /// From the members in any order; CER and DER sort them on output.
     pub fn new(members: Vec<T>) -> Self {
         Self { members }
     }
 
+    /// The members in the stored order: the order given to `new` or the
+    /// wire order, not the sorted one.
     pub fn members(&self) -> &[T] {
         &self.members
     }
 
+    /// [`members`](Self::members), owned.
     pub fn into_members(self) -> Vec<T> {
         self.members
     }

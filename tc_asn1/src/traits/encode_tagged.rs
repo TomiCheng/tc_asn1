@@ -2,11 +2,25 @@ use std::io::{self, Write};
 
 use crate::{Asn1Length, Asn1Writer, EncodeContent, EncodingOptions, EncodingType, LengthForm};
 
+/// Writes a complete TLV under a tag the caller chooses.
+///
+/// This is the layer IMPLICIT tagging works at: the tagged-field helpers pass
+/// a context-specific tag in place of the type's own. The defaults write an
+/// ordinary header (definite length, or indefinite under CER and indefinite
+/// BER when the tag is constructed) followed by the contents, and most types
+/// take them as they are: `impl EncodeTagged for T {}`. The overrides are the
+/// constructed types, which force the constructed bit on whatever tag they
+/// are given, and the string types, which refuse a value over 1000 octets
+/// under CER with [`Asn1Error::PrimitiveTooLong`](crate::Asn1Error::PrimitiveTooLong) because CER requires the
+/// constructed form there.
 pub trait EncodeTagged: EncodeContent {
+    /// The total TLV length under `tag`.
     fn encoded_len_tagged(&self, tag: &[u8], rules: &EncodingOptions) -> u64 {
         default_encoded_len_tagged(self, tag, rules)
     }
 
+    /// Writes the TLV at the start of `out` and returns the count; `out` too
+    /// short is `io::ErrorKind::WriteZero`.
     fn encode_tagged(
         &self,
         tag: &[u8],
@@ -21,6 +35,7 @@ pub trait EncodeTagged: EncodeContent {
         Ok(total - rest.len())
     }
 
+    /// Writes the whole TLV under `tag` through `out`.
     fn encode_tagged_to_writer<W: Write>(
         &self,
         tag: &[u8],

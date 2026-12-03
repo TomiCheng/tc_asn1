@@ -57,18 +57,36 @@ pub struct Asn1OctetWriter<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>
 }
 
 impl<W: Write, A: BorrowMut<Asn1Writer<W>>> Asn1OctetWriter<W, A> {
+    /// The size of the segments [`with_writer`](Self::with_writer) and
+    /// [`with_tag`](Self::with_tag) cut, 1000 octets, the default of Bouncy
+    /// Castle's `BerOctetStringGenerator`.
     pub const DEFAULT_BUFFER_SIZE: usize = 1000;
 
+    /// [`new`](Self::new) for an OCTET STRING, `24`, with a buffer of
+    /// [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets it
+    /// allocates. Variable time, for public values only.
     pub fn with_writer(writer: A) -> io::Result<Self> {
         Self::with_tag(writer, &[0x24])
     }
 
+    /// [`new`](Self::new) under the constructed identifier octets `tag`, with
+    /// a buffer of [`DEFAULT_BUFFER_SIZE`](Self::DEFAULT_BUFFER_SIZE) octets
+    /// it allocates. Variable time, for public values only.
     pub fn with_tag(writer: A, tag: &[u8]) -> io::Result<Self> {
         Self::new(writer, tag, vec![0u8; Self::DEFAULT_BUFFER_SIZE])
     }
 }
 
 impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Asn1OctetWriter<W, A, B> {
+    /// Writes the constructed identifier octets `tag` and an indefinite
+    /// length as the next value of `writer`: `24` for an OCTET STRING, or
+    /// `A0` for the `[0] IMPLICIT OCTET STRING` that CMS gives encrypted
+    /// content. Segments the size of `buffer` follow, universal OCTET STRINGs
+    /// whatever `tag` is.
+    ///
+    /// With a `tag` that is not constructed, or with an empty `buffer`, it is
+    /// `io::ErrorKind::InvalidInput` and nothing is written; other refusals are
+    /// those of [`Asn1Writer::begin`]. Variable time, for public values only.
     pub fn new(mut writer: A, tag: &[u8], mut buffer: B) -> io::Result<Self> {
         let refused = |message| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
         if tag.first().is_none_or(|first| first & 0x20 == 0) {

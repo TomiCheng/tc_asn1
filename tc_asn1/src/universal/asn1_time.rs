@@ -81,7 +81,8 @@ impl Kind {
 }
 
 macro_rules! time_type {
-    ($name:ident, $tag:ident, $kind:ident) => {
+    ($name:ident, $tag:ident, $kind:ident, $doc:literal) => {
+        #[doc = $doc]
         #[derive(Clone, Debug, Eq, PartialEq, Hash)]
         pub struct $name {
             text: String,
@@ -89,14 +90,19 @@ macro_rules! time_type {
         }
 
         impl $name {
+            #[doc = concat!("The identifier octets, [`tag::", stringify!($tag), "`](crate::tag::", stringify!($tag), ").")]
             pub const TAG: &'static [u8] = tag::$tag;
 
+            /// Validates and normalizes the value notation; invalid structure or
+            /// values are [`Asn1Error::MalformedValue`](crate::Asn1Error::MalformedValue).
+            /// Variable time: branches on the components, digits and length.
             pub fn new(text: &str) -> io::Result<Self> {
                 let text = Kind::$kind.validate(text)?;
                 let wire = Kind::$kind.wire(&text);
                 Ok(Self { text, wire })
             }
 
+            /// The normalized notation with separators; not the wire contents.
             pub fn as_str(&self) -> &str {
                 &self.text
             }
@@ -150,11 +156,91 @@ macro_rules! time_type {
     };
 }
 
-time_type!(Asn1Time, TIME, Time);
-time_type!(Asn1Date, DATE, Date);
-time_type!(Asn1TimeOfDay, TIME_OF_DAY, Clock);
-time_type!(Asn1DateTime, DATE_TIME, DateTime);
-time_type!(Asn1Duration, DURATION, Duration);
+time_type!(
+    Asn1Time,
+    TIME,
+    Time,
+    r#"TIME: a date, time, interval, duration or recurring interval.
+
+Equality compares the normalized notation, so precision, UTC offset and the
+date representation are significant; no conversion across time zones. The
+calendar and component structure are validated; leap-second tables are not
+consulted and interval endpoints are not ordered.
+
+# Examples
+
+```
+use tc_asn1::Asn1Time;
+let interval = Asn1Time::new("R3/2024-01-01T12:30+08:00/2024-01-02T12:30+08").unwrap();
+assert_eq!(interval.as_str(), "R3/2024-01-01T12:30+08/2024-01-02T12:30");
+```"#
+);
+time_type!(
+    Asn1Date,
+    DATE,
+    Date,
+    r#"DATE: a Gregorian date in 1582-9999, written `YYYY-MM-DD`.
+
+# Examples
+
+```
+use tc_asn1::{Asn1Date, Encode, EncodingOptions};
+let date = Asn1Date::new("2024-02-29").unwrap();
+let mut out = [0; 11];
+date.encode(&EncodingOptions::DER, &mut out).unwrap();
+assert_eq!(&out[..3], &[0x1f, 0x1f, 8]);
+assert_eq!(&out[3..], b"20240229");
+assert!(Asn1Date::new("2023-02-29").is_err());
+```"#
+);
+time_type!(
+    Asn1TimeOfDay,
+    TIME_OF_DAY,
+    Clock,
+    r#"TIME-OF-DAY: `hh:mm:ss` without zone or fraction; end-of-day `24:00:00` is allowed.
+
+# Examples
+
+```
+use tc_asn1::Asn1TimeOfDay;
+assert!(Asn1TimeOfDay::new("24:00:00").is_ok());
+assert!(Asn1TimeOfDay::new("24:00:01").is_err());
+assert!(Asn1TimeOfDay::new("12:00:00Z").is_err());
+```"#
+);
+time_type!(
+    Asn1DateTime,
+    DATE_TIME,
+    DateTime,
+    r#"DATE-TIME: `YYYY-MM-DDThh:mm:ss`, year 1582-9999, without zone or fraction.
+
+# Examples
+
+```
+use tc_asn1::Asn1DateTime;
+let value = Asn1DateTime::new("2024-02-29T24:00:00").unwrap();
+assert_eq!(value.as_str(), "2024-02-29T24:00:00");
+assert!(Asn1DateTime::new("2024-02-30T12:00:00").is_err());
+```"#
+);
+time_type!(
+    Asn1Duration,
+    DURATION,
+    Duration,
+    r#"DURATION: a `P`-prefixed duration; months are not converted to days.
+
+The last component carries the precision, so a zero there is kept; other zero
+components are dropped per the DER rules.
+
+# Examples
+
+```
+use tc_asn1::Asn1Duration;
+let duration = Asn1Duration::new("P0Y2M0DT0,00S").unwrap();
+assert_eq!(duration.as_str(), "P2MT0.00S");
+assert_ne!(duration, Asn1Duration::new("P2M").unwrap());
+```"#
+);
 
 #[cfg(test)]
 mod tests {

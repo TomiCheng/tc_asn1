@@ -3,25 +3,40 @@ use std::io::{self, Read};
 use super::decode_inner::read_node;
 use crate::{Asn1Reader, DecodeInner, DecodingContext, DecodingOptions};
 
+/// The standalone entry points: a fresh context per call, BER-lenient or
+/// DER. Implemented as `impl Decode for T {}` on top of [`DecodeInner`].
+///
+/// Neither method rejects trailing octets; the returned count says where the
+/// value ended, and it is the caller's decision whether anything may follow.
 pub trait Decode: DecodeInner {
+    /// Accepts every encoding [`DecodeInner`] accepts: definite or
+    /// indefinite lengths, non-minimal contents, unsorted SETs.
     fn decode(buff: &[u8], options: &DecodingOptions) -> io::Result<(usize, Self)> {
         let mut reader = Asn1Reader::new(buff, options.clone());
         let value = Self::decode_from_reader(&mut reader)?;
         Ok((buff.len() - reader.into_inner().len(), value))
     }
 
+    /// Enforces DER throughout: any encoding that is valid BER but not the
+    /// canonical form is [`Asn1Error::NotDer`](crate::Asn1Error::NotDer).
     fn decode_der(buff: &[u8], options: &DecodingOptions) -> io::Result<(usize, Self)> {
         let mut reader = Asn1Reader::new(buff, options.clone());
         let value = Self::decode_der_from_reader(&mut reader)?;
         Ok((buff.len() - reader.into_inner().len(), value))
     }
 
+    /// Reads the next value from `reader` and decodes it as BER, with a fresh
+    /// context under the reader's options. Input that ends before a value
+    /// starts is `io::ErrorKind::UnexpectedEof`.
     fn decode_from_reader<R: Read>(reader: &mut Asn1Reader<R>) -> io::Result<Self> {
         let mut context = DecodingContext::new(reader.options().clone());
         read_node(reader)?;
         Self::decode_inner_from_reader(reader, &mut context)
     }
 
+    /// [`decode_from_reader`](Self::decode_from_reader) under the DER rules:
+    /// any encoding that is valid BER but not the canonical form is
+    /// [`Asn1Error::NotDer`](crate::Asn1Error::NotDer).
     fn decode_der_from_reader<R: Read>(reader: &mut Asn1Reader<R>) -> io::Result<Self> {
         let mut context = DecodingContext::new_der(reader.options().clone());
         read_node(reader)?;

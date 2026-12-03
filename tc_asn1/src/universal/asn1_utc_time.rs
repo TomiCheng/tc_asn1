@@ -10,12 +10,36 @@ use crate::{
 
 const LEN: usize = 13;
 
+/// A UTC instant to the second, year 1950-2049.
+///
+/// The year is expanded per RFC 5280 §4.1.2.5.1: `YY >= 50` is 19YY, otherwise
+/// 20YY, so the representable range is 1950-2049. Later dates need
+/// [`Asn1GeneralizedTime`](super::Asn1GeneralizedTime). Ordering is
+/// chronological.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1UtcTime, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let not_before = Asn1UtcTime::new(2016, 8, 1, 12, 19, 24)?;
+/// let der = not_before.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, b"\x17\x0D160801121924Z");
+/// let (_, back) = Asn1UtcTime::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.to_string(), "2016-08-01T12:19:24Z");
+///
+/// // 2050 does not fit two digits under the RFC 5280 rule.
+/// assert!(Asn1UtcTime::new(2050, 1, 1, 0, 0, 0).is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1UtcTime(DateTime);
 
 impl Asn1UtcTime {
+    /// The identifier octets, [`tag::UTC_TIME`](crate::tag::UTC_TIME).
     pub const TAG: &'static [u8] = super::tag::UTC_TIME;
 
+    /// Year 1950-2049; the other fields follow `DateTime::checked`.
     pub fn new(
         year: u16,
         month: u8,
@@ -30,21 +54,27 @@ impl Asn1UtcTime {
         Ok(DateTime::checked(year, month, day, hour, minute, second).map(Self)?)
     }
 
+    /// The year, 1950-2049.
     pub fn year(&self) -> u16 {
         self.0.year
     }
+    /// The month, 1-12.
     pub fn month(&self) -> u8 {
         self.0.month
     }
+    /// The day of the month, 1-31.
     pub fn day(&self) -> u8 {
         self.0.day
     }
+    /// The hour, 0-23.
     pub fn hour(&self) -> u8 {
         self.0.hour
     }
+    /// The minute, 0-59.
     pub fn minute(&self) -> u8 {
         self.0.minute
     }
+    /// The second, 0-59; leap seconds are not represented.
     pub fn second(&self) -> u8 {
         self.0.second
     }

@@ -11,6 +11,75 @@ struct Level {
     children: usize,
 }
 
+/// Reads values from `R`, a file, a socket or any other [`std::io::Read`], one
+/// node at a time.
+///
+/// [`read`](Self::read) moves to the next node and says what it is: the start
+/// of a constructed value ([`Kind::Begin`]), a primitive value
+/// ([`Kind::Primitive`]) or the end of the constructed value around it
+/// ([`Kind::End`]), whatever form its length took. After a read,
+/// [`header`](Self::header) holds the identifier and length octets just read,
+/// so a caller can look at the tag before choosing how to decode the value.
+/// The contents of a primitive come from [`value`](Self::value) in pieces of
+/// any size, and [`skip`](Self::skip) passes over the rest of the current
+/// value, a whole subtree after `Begin`. Primitive contents left unread are
+/// skipped by the next read.
+///
+/// The reader keeps the nesting itself and holds the input to its
+/// [`DecodingOptions`]: a definite length over
+/// [`max_content_len`](DecodingOptions::max_content_len) is refused as soon as
+/// it is read, before any contents; the values inside an indefinite length are
+/// held to it in total; nesting is held to [`depth`](DecodingOptions::depth)
+/// and the elements of one constructed value to
+/// [`max_children`](DecodingOptions::max_children). A value that runs past the
+/// one around it is refused as well. These are `io::ErrorKind::InvalidData`;
+/// a call out of order is `InvalidInput`, and input that ends inside a value
+/// is `UnexpectedEof`. The reader checks structure only, as BER; the DER rules
+/// are applied by the types decoded from it.
+///
+/// It reads exactly the octets of each value and nothing past them, a header
+/// an octet at a time, so wrap an unbuffered source in a
+/// [`std::io::BufReader`]. Variable time, for public values only: it branches
+/// on the structure.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Integer, Asn1Reader, DecodeInner, DecodingContext, DecodingOptions, Kind};
+///
+/// // SEQUENCE { INTEGER 5, OCTET STRING "hello" }
+/// let data: &[u8] = &[
+///     0x30, 0x0A, 0x02, 0x01, 0x05, 0x04, 0x05, b'h', b'e', b'l', b'l', b'o',
+/// ];
+/// let mut reader = Asn1Reader::new(data, DecodingOptions::default());
+/// let mut context = DecodingContext::new(DecodingOptions::default());
+///
+/// assert_eq!(reader.read()?, Some(Kind::Begin));
+/// assert_eq!(reader.header(), [0x30, 0x0A]);
+///
+/// // Look at the tag first, then decode the value it starts
+/// assert_eq!(reader.read()?, Some(Kind::Primitive));
+/// assert_eq!(reader.header()[0], 0x02);
+/// let five = Asn1Integer::decode_inner_from_reader(&mut reader, &mut context)?;
+/// assert_eq!(five, Asn1Integer::from(5));
+///
+/// // Or read the contents in pieces
+/// assert_eq!(reader.read()?, Some(Kind::Primitive));
+/// let mut contents = Vec::new();
+/// let mut piece = [0u8; 2];
+/// loop {
+///     let count = reader.value(&mut piece)?;
+///     if count == 0 {
+///         break;
+///     }
+///     contents.extend_from_slice(&piece[..count]);
+/// }
+/// assert_eq!(contents, b"hello");
+///
+/// assert_eq!(reader.read()?, Some(Kind::End));
+/// assert_eq!(reader.read()?, None);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 pub struct Asn1Reader<R: Read> {
     inner: R,
     options: DecodingOptions,
@@ -22,6 +91,7 @@ pub struct Asn1Reader<R: Read> {
 }
 
 impl<R: Read> Asn1Reader<R> {
+    /// A reader from `inner` that holds every value to `options`. Constant time.
     pub fn new(inner: R, options: DecodingOptions) -> Self {
         Self {
             inner,
@@ -34,6 +104,8 @@ impl<R: Read> Asn1Reader<R> {
         }
     }
 
+    /// Gives back the reader underneath, just past the last octet read.
+    /// Constant time.
     pub fn into_inner(self) -> R {
         self.inner
     }
@@ -42,10 +114,17 @@ impl<R: Read> Asn1Reader<R> {
         &self.options
     }
 
+    /// The identifier and length octets of the node the last
+    /// [`read`](Self::read) gave, as they were on the wire. Empty after `End`,
+    /// at the end of the input, after [`skip`](Self::skip) and after an error.
+    /// Constant time.
     pub fn header(&self) -> &[u8] {
         &self.header
     }
 
+    /// `Begin` or `Primitive` for the node the last [`read`](Self::read) gave,
+    /// from the constructed bit; `None` where [`header`](Self::header) is empty.
+    /// Constant time.
     pub fn kind(&self) -> Option<Kind> {
         self.header.first().map(|&first| {
             if first & 0x20 != 0 {
@@ -56,14 +135,26 @@ impl<R: Read> Asn1Reader<R> {
         })
     }
 
+    /// The class of the node the last [`read`](Self::read) gave; `None` where
+    /// [`header`](Self::header) is empty. Constant time.
     pub fn class(&self) -> Option<Asn1Class> {
         self.header.first().map(|&first| Asn1Class::of(first))
     }
 
+    /// The length of the node the last [`read`](Self::read) gave, definite or
+    /// indefinite; `None` where [`header`](Self::header) is empty. Constant time.
     pub fn length(&self) -> Option<Asn1Length> {
         self.length
     }
 
+    /// Reads contents of the primitive value the last [`read`](Self::read) gave
+    /// into `buf` and returns the count, at most `buf.len()`; 0 once all are
+    /// read or for an empty `buf`. It can be called as often as needed, so a
+    /// value too large to hold is read part by part.
+    ///
+    /// After anything but `Primitive` it is `io::ErrorKind::InvalidInput`; input
+    /// that ends early is `UnexpectedEof`. Variable time: branches only on the
+    /// lengths.
     pub fn value(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if !self.header.first().is_some_and(|first| first & 0x20 == 0) {
             return Err(io::Error::new(
@@ -90,6 +181,14 @@ impl<R: Read> Asn1Reader<R> {
         Ok(count)
     }
 
+    /// Moves to the next node: `Begin` for the start of a constructed value,
+    /// `Primitive` for a primitive one, `End` for the end of the constructed
+    /// value around, and `None` at the end of the input between top-level
+    /// values. Contents of the previous primitive left unread are skipped first.
+    ///
+    /// The errors are those listed on the type; after one,
+    /// [`header`](Self::header) is empty. Variable time, for public values only:
+    /// it branches on the structure.
     pub fn read(&mut self) -> io::Result<Option<Kind>> {
         let result = self.read_node();
         if result.is_err() {
@@ -99,6 +198,13 @@ impl<R: Read> Asn1Reader<R> {
         result
     }
 
+    /// Passes over the rest of the node the last [`read`](Self::read) gave: the
+    /// remaining contents after `Primitive`, the whole value through its end
+    /// after `Begin`, so that the next read gives what follows it.
+    ///
+    /// After anything else it is `io::ErrorKind::InvalidInput`.
+    /// [`header`](Self::header) is empty afterwards. Variable time, for public
+    /// values only: it branches on the structure.
     pub fn skip(&mut self) -> io::Result<()> {
         let result = self.skip_node();
         self.header.clear();

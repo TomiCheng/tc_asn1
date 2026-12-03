@@ -2,9 +2,26 @@ use std::io::{self, Read};
 
 use crate::{Asn1Length, Asn1Reader, DecodingContext, Kind};
 
+/// Reads the contents octets of a primitive encoding, the tag and length
+/// having been consumed by the caller.
+///
+/// This is the layer the IMPLICIT tagging helper
+/// ([`Children::get_implicit_opt`](crate::Children::get_implicit_opt)) uses:
+/// the tag on the wire is not the type's own, so only the contents can be
+/// handed over. Types with DER contents rules (BOOLEAN, BIT STRING, REAL,
+/// the time types) check them when `context.is_der()` and return
+/// [`Asn1Error::NotDer`](crate::Asn1Error::NotDer) on a violation.
 pub trait DecodeContent: Sized {
+    /// `value` is exactly the contents octets. Implementations check the
+    /// contents against `context.options()` (the length limit) and, under
+    /// DER, the canonical form.
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self>;
 
+    /// Reads the contents of the primitive value `reader` is at, after a
+    /// [`read`](crate::Asn1Reader::read) that gave `Primitive`, and decodes
+    /// them with [`decode_content`](Self::decode_content). A constructed value
+    /// is `io::ErrorKind::InvalidData`, a reader at no value `InvalidInput`.
+    /// The provided method reads the whole contents into memory first.
     fn decode_content_from_reader<R: Read>(
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,

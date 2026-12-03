@@ -9,22 +9,43 @@ use crate::{
     Encode, EncodeContent, EncodeTagged, EncodingOptions, Kind, Tagged,
 };
 
+/// A homogeneous SEQUENCE OF. Order is significant, so every rule set writes
+/// the elements as stored.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Integer, Asn1SequenceOf, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let list = Asn1SequenceOf::new(vec![Asn1Integer::from(2), Asn1Integer::from(1)]);
+/// let der = list.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x30, 0x06, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01]);   // 2 then 1, as given
+///
+/// let (_, back) = Asn1SequenceOf::<Asn1Integer>::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.elements().len(), 2);
+/// assert_eq!(back, list);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1SequenceOf<T> {
     elements: Vec<T>,
 }
 
 impl<T> Asn1SequenceOf<T> {
+    /// The identifier octets, [`tag::SEQUENCE`](crate::tag::SEQUENCE).
     pub const TAG: &'static [u8] = super::tag::SEQUENCE;
 
+    /// From the elements in wire order.
     pub fn new(elements: Vec<T>) -> Self {
         Self { elements }
     }
 
+    /// The elements in the stored order, which is the wire order.
     pub fn elements(&self) -> &[T] {
         &self.elements
     }
 
+    /// [`elements`](Self::elements), owned.
     pub fn into_elements(self) -> Vec<T> {
         self.elements
     }

@@ -6,10 +6,24 @@ use crate::{
     EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
+/// The one NULL value.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Null, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let der = Asn1Null.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x05, 0x00]);
+/// let (used, _) = Asn1Null::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(used, 2);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Asn1Null;
 
 impl Asn1Null {
+    /// The identifier octets, [`tag::NULL`](crate::tag::NULL).
     pub const TAG: &'static [u8] = super::tag::NULL;
 }
 

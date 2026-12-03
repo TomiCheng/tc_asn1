@@ -17,6 +17,10 @@ pub struct Asn1Any {
 }
 
 impl Asn1Any {
+    /// Builds a primitive, definite-length TLV from an identifier and its contents,
+    /// for types this crate keeps opaque (TeletexString, GraphicString, ...).
+    /// `tag` must be a complete identifier, e.g. `tag::TELETEX_STRING`.
+    /// Variable time: branches only on the lengths.
     pub fn primitive(tag: &[u8], value: &[u8]) -> Self {
         let mut writer = Asn1Writer::new(Vec::new());
         writer
@@ -34,6 +38,7 @@ impl Asn1Any {
         }
     }
 
+    /// The whole TLV.
     pub fn raw(&self) -> &[u8] {
         &self.raw
     }

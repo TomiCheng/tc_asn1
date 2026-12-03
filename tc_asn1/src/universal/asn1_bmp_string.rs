@@ -7,14 +7,33 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// Text within the Basic Multilingual Plane, written as UCS-2.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1BmpString, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let text = Asn1BmpString::new("\u{53f0}\u{5317}")?;
+/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x1E, 0x04, 0x53, 0xF0, 0x53, 0x17]);
+/// let (_, back) = Asn1BmpString::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_str(), "\u{53f0}\u{5317}");
+///
+/// // Outside the BMP there is no UCS-2 form.
+/// assert!(Asn1BmpString::new("\u{1F600}").is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1BmpString {
     text: String,
 }
 
 impl Asn1BmpString {
+    /// The identifier octets, [`tag::BMP_STRING`](crate::tag::BMP_STRING).
     pub const TAG: &'static [u8] = super::tag::BMP_STRING;
 
+    /// Rejects any character above `U+FFFF`.
     pub fn new(text: &str) -> io::Result<Self> {
         if text.chars().any(|ch| u32::from(ch) > 0xFFFF) {
             return Err(Asn1Error::MalformedValue.into());
@@ -24,6 +43,7 @@ impl Asn1BmpString {
         })
     }
 
+    /// The text; every character is at most `U+FFFF`.
     pub fn as_str(&self) -> &str {
         &self.text
     }

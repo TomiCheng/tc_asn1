@@ -58,14 +58,17 @@ impl<'a> Asn1Ref<'a> {
         self.raw
     }
 
+    /// The identifier octets, one for tag numbers up to 30.
     pub fn tag(&self) -> &'a [u8] {
         self.tag
     }
 
+    /// The class bits of [`tag`](Self::tag).
     pub fn class(&self) -> Asn1Class {
         Asn1Class::of(self.tag[0])
     }
 
+    /// Whether the constructed bit `0x20` of [`tag`](Self::tag) is set.
     pub fn is_constructed(&self) -> bool {
         self.tag[0] & 0x20 != 0
     }
@@ -75,6 +78,8 @@ impl<'a> Asn1Ref<'a> {
         self.value
     }
 
+    /// The length of [`raw`](Self::raw): what to skip to reach the next
+    /// element.
     pub fn total_len(&self) -> usize {
         self.raw.len()
     }
@@ -95,10 +100,13 @@ impl<'a> Asn1Ref<'a> {
         Children::from_contents(contents, context)
     }
 
+    /// This element as a `T`, which must take all of it.
     pub fn decode_as<T: DecodeInner>(&self, context: &mut DecodingContext) -> io::Result<T> {
         T::decode_inner(self.raw, context).map(|(_, value)| value)
     }
 
+    /// `UnexpectedTag` unless the identifier is `tag`; for chaining after
+    /// [`parse`](Self::parse).
     pub fn assert_tag(self, tag: &[u8]) -> io::Result<Self> {
         if self.tag != tag {
             return Err(Asn1Error::UnexpectedTag.into());

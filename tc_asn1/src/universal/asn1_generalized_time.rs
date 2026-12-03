@@ -45,6 +45,30 @@ fn read_fraction(fraction: &[u8], context: &DecodingContext) -> io::Result<u32> 
     Ok(value * 10u32.pow(9 - digits.len() as u32))
 }
 // The fields are in time order, so the derived Ord compares instants
+/// A UTC instant to the nanosecond, year 0-9999.
+///
+/// RFC 5280 requires this type from 2050 on and
+/// [`Asn1UtcTime`](super::Asn1UtcTime) before; a certificate's `notAfter`
+/// of `99991231235959Z` means no expiry, and a certificate's times carry no
+/// fractional seconds. Ordering is chronological.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1GeneralizedTime, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let not_after = Asn1GeneralizedTime::new(2050, 1, 1, 0, 0, 0)?;
+/// let der = not_after.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, b"\x18\x0F20500101000000Z");
+/// let (_, back) = Asn1GeneralizedTime::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.to_string(), "2050-01-01T00:00:00Z");
+///
+/// // A timestamp's fractional seconds, written without trailing zeros.
+/// let stamp = Asn1GeneralizedTime::new(2026, 11, 10, 8, 30, 0)?.with_nanosecond(120_000_000)?;
+/// assert_eq!(stamp.encode_to_vec(&EncodingOptions::DER)?, b"\x18\x1220261110083000.12Z");
+/// assert_eq!(stamp.to_string(), "2026-11-10T08:30:00.12Z");
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1GeneralizedTime {
     date_time: DateTime,
@@ -52,8 +76,13 @@ pub struct Asn1GeneralizedTime {
 }
 
 impl Asn1GeneralizedTime {
+    /// The identifier octets, [`tag::GENERALIZED_TIME`](crate::tag::GENERALIZED_TIME).
     pub const TAG: &'static [u8] = super::tag::GENERALIZED_TIME;
 
+    /// Year 0-9999; the other fields follow `DateTime::checked`. No
+    /// fractional seconds; add them with
+    /// [`with_nanosecond`](Self::with_nanosecond). Variable time: branches
+    /// only on the fields.
     pub fn new(
         year: u16,
         month: u8,
@@ -73,6 +102,8 @@ impl Asn1GeneralizedTime {
         )
     }
 
+    /// The same instant with `nanosecond` fractional seconds, 0-999 999 999;
+    /// any other is `MalformedValue`. Constant time.
     pub fn with_nanosecond(self, nanosecond: u32) -> io::Result<Self> {
         if nanosecond >= NANOS_PER_SECOND {
             return Err(Asn1Error::MalformedValue.into());
@@ -80,6 +111,8 @@ impl Asn1GeneralizedTime {
         Ok(Self { nanosecond, ..self })
     }
 
+    /// The same instant with `microsecond` fractional seconds, 0-999 999;
+    /// any other is `MalformedValue`. Constant time.
     pub fn with_microsecond(self, microsecond: u32) -> io::Result<Self> {
         if microsecond >= 1_000_000 {
             return Err(Asn1Error::MalformedValue.into());
@@ -87,6 +120,8 @@ impl Asn1GeneralizedTime {
         self.with_nanosecond(microsecond * 1_000)
     }
 
+    /// The same instant with `millisecond` fractional seconds, 0-999; any
+    /// other is `MalformedValue`. Constant time.
     pub fn with_millisecond(self, millisecond: u16) -> io::Result<Self> {
         if millisecond >= 1_000 {
             return Err(Asn1Error::MalformedValue.into());
@@ -94,30 +129,42 @@ impl Asn1GeneralizedTime {
         self.with_nanosecond(u32::from(millisecond) * 1_000_000)
     }
 
+    /// The year, 0-9999.
     pub fn year(&self) -> u16 {
         self.date_time.year
     }
+    /// The month, 1-12.
     pub fn month(&self) -> u8 {
         self.date_time.month
     }
+    /// The day of the month, 1-31.
     pub fn day(&self) -> u8 {
         self.date_time.day
     }
+    /// The hour, 0-23.
     pub fn hour(&self) -> u8 {
         self.date_time.hour
     }
+    /// The minute, 0-59.
     pub fn minute(&self) -> u8 {
         self.date_time.minute
     }
+    /// The second, 0-59; leap seconds are not represented.
     pub fn second(&self) -> u8 {
         self.date_time.second
     }
+    /// The fractional seconds in nanoseconds, 0-999 999 999; 0 for a whole
+    /// second. Constant time.
     pub fn nanosecond(&self) -> u32 {
         self.nanosecond
     }
+    /// The fractional seconds in whole microseconds, 0-999 999, rounding
+    /// down: `.1234567` is 123 456. Constant time.
     pub fn microsecond(&self) -> u32 {
         self.nanosecond / 1_000
     }
+    /// The fractional seconds in whole milliseconds, 0-999, rounding down:
+    /// `.1239` is 123. Constant time.
     pub fn millisecond(&self) -> u16 {
         (self.nanosecond / 1_000_000) as u16
     }

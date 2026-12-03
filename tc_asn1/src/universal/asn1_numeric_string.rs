@@ -11,14 +11,34 @@ fn is_numeric(byte: u8) -> bool {
     byte.is_ascii_digit() || byte == b' '
 }
 
+/// Digits and spaces.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1NumericString, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let text = Asn1NumericString::new("12 34")?;
+/// let der = text.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der[..2], [0x12, 5]);
+/// assert_eq!(&der[2..], "12 34".as_bytes());
+/// let (_, back) = Asn1NumericString::decode(&der, &DecodingOptions::default())?;
+/// assert_eq!(back.as_str(), "12 34");
+///
+/// // A sign is not a digit.
+/// assert!(Asn1NumericString::new("-1").is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1NumericString {
     text: String,
 }
 
 impl Asn1NumericString {
+    /// The identifier octets, [`tag::NUMERIC_STRING`](crate::tag::NUMERIC_STRING).
     pub const TAG: &'static [u8] = super::tag::NUMERIC_STRING;
 
+    /// Rejects anything but ASCII digits and space (X.680 §41.4).
     pub fn new(text: &str) -> io::Result<Self> {
         if !text.bytes().all(is_numeric) {
             return Err(Asn1Error::MalformedValue.into());
@@ -28,6 +48,7 @@ impl Asn1NumericString {
         })
     }
 
+    /// The text: digits and spaces.
     pub fn as_str(&self) -> &str {
         &self.text
     }

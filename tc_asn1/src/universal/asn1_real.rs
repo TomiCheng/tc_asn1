@@ -9,22 +9,58 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// A REAL, kept as its canonical DER contents in the base it was given.
+///
+/// Built from an `f64` with `From`, or exactly from its parts with
+/// [`from_binary_parts`](Self::from_binary_parts) and
+/// [`from_decimal_parts`](Self::from_decimal_parts); read back with
+/// `f64::try_from`, which refuses to round.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1Real, Decode, DecodingOptions, Encode, EncodingOptions};
+///
+/// let der = EncodingOptions::DER;
+///
+/// // 10.0 is 5 × 2^1: sign and base in the first octet, then exponent, then mantissa.
+/// assert_eq!(Asn1Real::from(10.0).encode_to_vec(&der)?, [0x09, 0x03, 0x80, 0x01, 0x05]);
+/// assert_eq!(Asn1Real::from(0.0).encode_to_vec(&der)?, [0x09, 0x00]);
+/// assert_eq!(Asn1Real::from(f64::INFINITY).encode_to_vec(&der)?, [0x09, 0x01, 0x40]);
+///
+/// // An f64 comes back exactly, whatever base it was written in.
+/// let (_, back) = Asn1Real::decode(&[0x09, 0x03, 0x80, 0xFF, 0x01], &DecodingOptions::default())?;
+/// assert_eq!(f64::try_from(&back)?, 0.5);
+/// let tenth = Asn1Real::from_decimal_parts(false, "1", "-1")?;   // 0.1 in decimal
+/// assert!(f64::try_from(&tenth).is_err());
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Real {
     contents: Vec<u8>,
 }
 
 impl Asn1Real {
+    /// The identifier octets, [`tag::REAL`](crate::tag::REAL).
     pub const TAG: &'static [u8] = super::tag::REAL;
 
+    /// `±mantissa × 2^exponent`, the mantissa an unsigned big-endian
+    /// magnitude and the exponent a two's-complement one; normalized so
+    /// that the mantissa is odd. A zero mantissa is zero of that sign; an
+    /// exponent that ends up over 255 octets is `LengthOverflow`.
     pub fn from_binary_parts(negative: bool, mantissa: &[u8], exponent: &[u8]) -> io::Result<Self> {
         binary(negative, mantissa, Exponent::binary(exponent)?)
     }
 
+    /// `±mantissa × 10^exponent`, both as decimal digit strings, the
+    /// exponent with an optional sign; normalized so that the mantissa has
+    /// no trailing zeros. Anything but digits is `MalformedValue`.
     pub fn from_decimal_parts(negative: bool, mantissa: &str, exponent: &str) -> io::Result<Self> {
         decimal(negative, mantissa.as_bytes(), Exponent::decimal(exponent)?)
     }
 
+    /// From content octets that are already canonical; any other valid
+    /// form is `MalformedValue` here and accepted only by BER decoding.
     pub fn from_der_bytes(contents: &[u8]) -> io::Result<Self> {
         let value = decode(contents)?;
         if value.contents != contents {
@@ -32,6 +68,7 @@ impl Asn1Real {
         }
         Ok(value)
     }
+    /// The canonical DER contents.
     pub fn as_bytes(&self) -> &[u8] {
         &self.contents
     }

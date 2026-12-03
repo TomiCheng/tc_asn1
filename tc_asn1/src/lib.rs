@@ -1,5 +1,7 @@
 //! ASN.1 BER, CER and DER for Rust, with streaming at the core.
 
+#![deny(missing_docs)]
+
 mod asn1_any;
 mod asn1_class;
 mod asn1_constructed;
@@ -15,6 +17,9 @@ mod decoding_context;
 mod decoding_options;
 mod encoding_options;
 mod encoding_type;
+/// The segmented string forms as streams: OCTET STRING and BIT STRING
+/// contents read through [`std::io::Read`] and written through
+/// [`std::io::Write`], however large.
 pub mod io;
 mod kind;
 mod tagging;

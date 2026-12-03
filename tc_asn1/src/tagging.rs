@@ -9,6 +9,7 @@ pub struct Explicit<'a, T> {
 }
 
 impl<'a, T: Encode> Explicit<'a, T> {
+    /// `tag` must have the constructed bit set, since the wrapper holds a TLV.
     pub fn new(tag: &'a [u8], inner: &'a T) -> Self {
         debug_assert!(
             tag.first().is_some_and(|b| b & 0x20 != 0),
@@ -56,6 +57,7 @@ pub struct Implicit<'a, T> {
 }
 
 impl<'a, T: EncodeTagged> Implicit<'a, T> {
+    /// `tag` must have the constructed bit set, since the wrapper holds a TLV.
     pub fn new(tag: &'a [u8], inner: &'a T) -> Self {
         Self { tag, inner }
     }

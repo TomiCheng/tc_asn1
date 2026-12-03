@@ -8,14 +8,29 @@ use crate::{
     Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
+/// A RELATIVE-OID, kept as its content octets.
+///
+/// # Examples
+///
+/// ```
+/// use tc_asn1::{Asn1RelativeOid, Encode, EncodingOptions};
+///
+/// let relative: Asn1RelativeOid = "8571.3.2".parse()?;
+/// let der = relative.encode_to_vec(&EncodingOptions::DER)?;
+/// assert_eq!(der, [0x0D, 0x04, 0xC2, 0x7B, 0x03, 0x02]);
+/// assert_eq!(relative.arcs().collect::<Vec<_>>(), [8571, 3, 2]);
+/// # Ok::<(), std::io::Error>(())
+/// ```
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1RelativeOid {
     bytes: Vec<u8>,
 }
 
 impl Asn1RelativeOid {
+    /// The identifier octets, [`tag::RELATIVE_OID`](crate::tag::RELATIVE_OID).
     pub const TAG: &'static [u8] = super::tag::RELATIVE_OID;
 
+    /// From content octets, checked as for an OBJECT IDENTIFIER.
     pub fn from_der_bytes(bytes: &[u8]) -> io::Result<Self> {
         validate_base128(bytes)?;
         Ok(Self {
@@ -23,6 +38,7 @@ impl Asn1RelativeOid {
         })
     }
 
+    /// From arcs, at least one; none is `MalformedValue`.
     pub fn from_arcs(arcs: &[u64]) -> io::Result<Self> {
         if arcs.is_empty() {
             return Err(Asn1Error::MalformedValue.into());
@@ -34,10 +50,12 @@ impl Asn1RelativeOid {
         Ok(Self { bytes })
     }
 
+    /// The content octets: the base-128 subidentifiers.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
+    /// The arcs, one per subidentifier.
     pub fn arcs(&self) -> impl Iterator<Item = u64> + '_ {
         self.bytes
             .split_inclusive(|byte| byte & 0x80 == 0)
