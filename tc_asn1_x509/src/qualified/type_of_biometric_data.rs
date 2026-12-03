@@ -13,6 +13,7 @@
 //! A predefined type outside the two values is `MalformedValue`.
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1Error, Asn1Integer, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext,
     Encode, EncodingOptions,
@@ -47,15 +48,15 @@ impl DecodeInner for TypeOfBiometricData {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let header = reader.header();
-        if header.starts_with(Asn1Integer::TAG) {
+        let tag = reader.tag();
+        if tag == Asn1Integer::TAG {
             let value = Asn1Integer::decode_inner_from_reader(reader, context)?;
             Ok(match u8::try_from(&value) {
                 Ok(PICTURE) => Self::Picture,
                 Ok(HANDWRITTEN_SIGNATURE) => Self::HandwrittenSignature,
                 _ => return Err(Asn1Error::MalformedValue.into()),
             })
-        } else if header.starts_with(Asn1Oid::TAG) {
+        } else if tag == Asn1Oid::TAG {
             Ok(Self::Oid(Asn1Oid::decode_inner_from_reader(
                 reader, context,
             )?))

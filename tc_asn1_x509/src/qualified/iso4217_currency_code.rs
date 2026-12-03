@@ -11,6 +11,7 @@
 //! follows the module and does not.
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1Error, Asn1Integer, Asn1PrintableString, Asn1Reader, Asn1Writer, Decode, DecodeInner,
     DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions,
@@ -90,11 +91,11 @@ impl DecodeInner for Iso4217CurrencyCode {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let header = reader.header();
-        if header.starts_with(Asn1PrintableString::TAG) {
+        let tag = reader.tag();
+        if tag == Asn1PrintableString::TAG {
             let code = Asn1PrintableString::decode_inner_from_reader(reader, context)?;
             Ok(Self::from_alphabetic(code)?)
-        } else if header.starts_with(Asn1Integer::TAG) {
+        } else if tag == Asn1Integer::TAG {
             let code = Asn1Integer::decode_inner_from_reader(reader, context)?;
             Ok(Self::from_numeric(&code)?)
         } else {

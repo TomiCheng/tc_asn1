@@ -203,9 +203,7 @@ impl DecodeInner for GeneralName {
             [0xA0] => Self::OtherName(reader.decode_contents(context)?),
             [0x81] => Self::Rfc822Name(reader.decode_contents(context)?),
             [0x82] => Self::DnsName(reader.decode_contents(context)?),
-            [0xA3] => {
-                Self::X400Address(DecodeInner::decode_inner_from_reader(reader, context)?)
-            }
+            [0xA3] => Self::X400Address(DecodeInner::decode_inner_from_reader(reader, context)?),
             [0xA4] => Self::DirectoryName(reader.decode_explicit(context)?),
             [0xA5] => Self::EdiPartyName(reader.decode_contents(context)?),
             [0x86] => Self::Uri(reader.decode_contents(context)?),

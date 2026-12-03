@@ -63,10 +63,10 @@ impl DecodeInner for OtherNameValue {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let header = reader.header();
-        Ok(if header.starts_with(Asn1Utf8String::TAG) {
+        let tag = reader.tag();
+        Ok(if tag == Asn1Utf8String::TAG {
             Self::Utf8String(Asn1Utf8String::decode_inner_from_reader(reader, context)?)
-        } else if header.starts_with(Asn1Ia5String::TAG) {
+        } else if tag == Asn1Ia5String::TAG {
             Self::Ia5String(Asn1Ia5String::decode_inner_from_reader(reader, context)?)
         } else {
             Self::Other(Asn1Object::decode_inner_from_reader(reader, context)?)

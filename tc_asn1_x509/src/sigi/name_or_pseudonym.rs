@@ -149,7 +149,7 @@ impl DecodeInner for NameOrPseudonym {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        if reader.header().starts_with(SurAndGivenName::TAG) {
+        if reader.tag() == SurAndGivenName::TAG {
             Ok(Self::SurAndGivenName(
                 SurAndGivenName::decode_inner_from_reader(reader, context)?,
             ))

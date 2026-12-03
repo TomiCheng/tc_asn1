@@ -16,6 +16,7 @@ use std::{cmp::Ordering, fmt};
 
 #[cfg(feature = "chrono")]
 use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1Error, Asn1GeneralizedTime, Asn1Reader, Asn1UtcTime, Asn1Writer, Decode, DecodeInner,
     DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions,
@@ -225,11 +226,11 @@ impl DecodeInner for Time {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        if reader.header().starts_with(Asn1UtcTime::TAG) {
+        if reader.tag() == Asn1UtcTime::TAG {
             Ok(Self::UtcTime(Asn1UtcTime::decode_inner_from_reader(
                 reader, context,
             )?))
-        } else if reader.header().starts_with(Asn1GeneralizedTime::TAG) {
+        } else if reader.tag() == Asn1GeneralizedTime::TAG {
             let value = Asn1GeneralizedTime::decode_inner_from_reader(reader, context)?;
             if value.nanosecond() != 0 {
                 return Err(Asn1Error::MalformedValue.into());

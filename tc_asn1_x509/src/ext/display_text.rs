@@ -15,6 +15,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1BmpString, Asn1Error, Asn1Ia5String, Asn1Reader, Asn1Utf8String, Asn1VisibleString,
     Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
@@ -107,16 +108,16 @@ impl DecodeInner for DisplayText {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let header = reader.header();
-        let text = if header.starts_with(Asn1Ia5String::TAG) {
+        let tag = reader.tag();
+        let text = if tag == Asn1Ia5String::TAG {
             Self::Ia5String(Asn1Ia5String::decode_inner_from_reader(reader, context)?)
-        } else if header.starts_with(Asn1VisibleString::TAG) {
+        } else if tag == Asn1VisibleString::TAG {
             Self::VisibleString(Asn1VisibleString::decode_inner_from_reader(
                 reader, context,
             )?)
-        } else if header.starts_with(Asn1BmpString::TAG) {
+        } else if tag == Asn1BmpString::TAG {
             Self::BmpString(Asn1BmpString::decode_inner_from_reader(reader, context)?)
-        } else if header.starts_with(Asn1Utf8String::TAG) {
+        } else if tag == Asn1Utf8String::TAG {
             Self::Utf8String(Asn1Utf8String::decode_inner_from_reader(reader, context)?)
         } else {
             return Err(Asn1Error::UnexpectedTag.into());
