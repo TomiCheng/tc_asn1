@@ -20,36 +20,65 @@ enum Step {
     Content,
 }
 
-// The writer and the segment buffer, or the child writing encryptedContent that holds them
-enum Sink<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> {
-    Writer(A, B),
-    Content(Asn1OctetWriter<W, A, B>),
+// The writer, or the child writing encryptedContent that holds it
+enum Sink<W: Write, A: BorrowMut<Asn1Writer<W>>> {
+    Writer(A),
+    Content(Asn1OctetWriter<W, A>),
     // a child that failed to open took the writer with it
     Gone,
 }
 
 /// Writes an `EncryptedContentInfo` field by field to the writer.
-pub struct EncryptedContentInfoWriter<
-    'r,
-    W: Write,
-    A: BorrowMut<Asn1Writer<W>>,
-    B: AsMut<[u8]> = Vec<u8>,
-> {
-    sink: Sink<W, A, B>,
+///
+/// The encrypted content is written as the cipher produces it, so the lengths
+/// are indefinite: BER or CER, not DER. For DER, encode an
+/// [`EncryptedContentInfo`](crate::content::EncryptedContentInfo) instead.
+///
+/// # Examples
+///
+/// ```
+/// use std::io;
+/// use tc_asn1::{Asn1OctetString, Asn1Writer, EncodingOptions};
+/// use tc_asn1_cms::content::ContentType;
+/// use tc_asn1_cms::io::EncryptedContentInfoWriter;
+/// use tc_asn1_x509::alg::AlgorithmIdentifier;
+///
+/// // The output may be a file or a socket; a Vec here
+/// let mut writer = Asn1Writer::new(Vec::new());
+///
+/// // AES-256-CBC with its IV
+/// let algorithm = AlgorithmIdentifier::with_parameters(
+///     "2.16.840.1.101.3.4.1.42".parse()?,
+///     Asn1OctetString::new(&[0x5A; 16]),
+/// );
+///
+/// let mut info = EncryptedContentInfoWriter::new(&mut writer, &EncodingOptions::CER);
+/// info.init()?;
+/// info.write_content_type(&ContentType::DATA.oid())?;
+/// info.write_content_encryption_algorithm(&algorithm)?;
+///
+/// // The ciphertext of unknown size, written as it comes
+/// let mut ciphertext: &[u8] = &[0xC3; 2500];
+/// io::copy(&mut ciphertext, info.content_octet()?)?;
+///
+/// // finish ends encryptedContent and the SEQUENCE, and gives the writer back
+/// info.finish()?;
+/// let encoded = writer.into_inner();
+/// # Ok::<(), io::Error>(())
+/// ```
+pub struct EncryptedContentInfoWriter<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> {
+    sink: Sink<W, A>,
     rules: &'r EncodingOptions,
     step: Step,
     _write: PhantomData<W>,
 }
 
-impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
-    EncryptedContentInfoWriter<'r, W, A, B>
-{
-    /// Takes the writer, the rules every field is encoded under and the
-    /// buffer `encryptedContent` is cut into segments through; nothing is
-    /// written until [`init`](Self::init). Constant time: writes nothing.
-    pub fn new(writer: A, rules: &'r EncodingOptions, buffer: B) -> Self {
+impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> EncryptedContentInfoWriter<'r, W, A> {
+    /// Takes the writer and the rules every field is encoded under; nothing
+    /// is written until [`init`](Self::init). Constant time: writes nothing.
+    pub fn new(writer: A, rules: &'r EncodingOptions) -> Self {
         Self {
-            sink: Sink::Writer(writer, buffer),
+            sink: Sink::Writer(writer),
             rules,
             step: Step::New,
             _write: PhantomData,
@@ -58,9 +87,8 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
 
     /// Writes the SEQUENCE header with an indefinite length, as the length
     /// is not known while streaming. Called once, first. Under DER, which
-    /// requires definite lengths, or with an empty buffer, it is
-    /// `InvalidInput` with nothing written. Variable time: branches only on
-    /// the encoding structure.
+    /// requires definite lengths, it is `InvalidInput` with nothing written.
+    /// Variable time: branches only on the encoding structure.
     pub fn init(&mut self) -> io::Result<()> {
         if self.step != Step::New {
             return Err(misuse("init once, first"));
@@ -70,15 +98,7 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
                 "DER needs definite lengths, which a stream cannot write",
             ));
         }
-        let Sink::Writer(writer, buffer) = &mut self.sink else {
-            return Err(failed());
-        };
-        if buffer.as_mut().is_empty() {
-            return Err(misuse("segments of no octets"));
-        }
-        writer
-            .borrow_mut()
-            .begin(tag::SEQUENCE, Asn1Length::Indefinite)?;
+        writer_of(&mut self.sink)?.begin(tag::SEQUENCE, Asn1Length::Indefinite)?;
         self.step = Step::Init;
         Ok(())
     }
@@ -114,9 +134,11 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
     /// The `encryptedContent` field as a stream, after
     /// [`write_content_encryption_algorithm`](Self::write_content_encryption_algorithm);
     /// the first call writes its `A0` header with an indefinite length, and
-    /// every call gives the same stream. Not calling it leaves the field
-    /// absent. Variable time: branches only on the encoding structure.
-    pub fn content_octet(&mut self) -> io::Result<&mut Asn1OctetWriter<W, A, B>> {
+    /// every call gives the same stream. It is cut into segments of 1000
+    /// octets, the last one shorter, as both BER and CER allow. Not calling it
+    /// leaves the field absent. Variable time: branches only on the encoding
+    /// structure.
+    pub fn content_octet(&mut self) -> io::Result<&mut Asn1OctetWriter<W, A>> {
         match self.step {
             Step::Algorithm => self.open_content()?,
             Step::Content => {}
@@ -133,10 +155,11 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
     }
 
     fn open_content(&mut self) -> io::Result<()> {
-        let Sink::Writer(writer, buffer) = mem::replace(&mut self.sink, Sink::Gone) else {
+        let Sink::Writer(writer) = mem::replace(&mut self.sink, Sink::Gone) else {
             return Err(failed());
         };
-        let mut octets = Asn1OctetWriter::new(writer, CONTENT, buffer);
+        // Segments of 1000 octets, which CER requires
+        let mut octets = Asn1OctetWriter::with_tag(writer, CONTENT);
         octets.init()?;
         self.sink = Sink::Content(octets);
         self.step = Step::Content;
@@ -152,7 +175,7 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
             return Err(misuse("finish after write_content_encryption_algorithm"));
         }
         let mut writer = match self.sink {
-            Sink::Writer(writer, _) => writer,
+            Sink::Writer(writer) => writer,
             Sink::Content(octets) => octets.finish()?,
             Sink::Gone => return Err(failed()),
         };
@@ -161,11 +184,11 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
     }
 }
 
-fn writer_of<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>(
-    sink: &mut Sink<W, A, B>,
+fn writer_of<W: Write, A: BorrowMut<Asn1Writer<W>>>(
+    sink: &mut Sink<W, A>,
 ) -> io::Result<&mut Asn1Writer<W>> {
     match sink {
-        Sink::Writer(writer, _) => Ok(writer.borrow_mut()),
+        Sink::Writer(writer) => Ok(writer.borrow_mut()),
         Sink::Content(_) => Err(misuse("the writer is lent to encryptedContent")),
         Sink::Gone => Err(failed()),
     }
@@ -177,4 +200,144 @@ fn misuse(message: &'static str) -> io::Error {
 
 fn failed() -> io::Error {
     io::Error::other("an earlier write failed")
+}
+
+#[cfg(test)]
+mod tests {
+    use tc_asn1::{Asn1OctetString, Decode, DecodingOptions};
+
+    use super::*;
+    use crate::content::{ContentType, EncryptedContentInfo};
+    use crate::fixtures::alg;
+
+    fn info(content: Option<&[u8]>) -> EncryptedContentInfo {
+        let info = EncryptedContentInfo::new(ContentType::DATA.oid(), alg("1.2.3"));
+        match content {
+            Some(content) => info.with_encrypted_content(Asn1OctetString::new(content)),
+            None => info,
+        }
+    }
+
+    // Every field through the writer; the content, when given, in one write
+    fn written(rules: &EncodingOptions, content: Option<&[u8]>) -> io::Result<Vec<u8>> {
+        let mut writer = Asn1Writer::new(Vec::new());
+        let mut fields = EncryptedContentInfoWriter::new(&mut writer, rules);
+        fields.init()?;
+        fields.write_content_type(&ContentType::DATA.oid())?;
+        fields.write_content_encryption_algorithm(&alg("1.2.3"))?;
+        if let Some(content) = content {
+            fields.content_octet()?.write_all(content)?;
+        }
+        fields.finish()?;
+        Ok(writer.into_inner())
+    }
+
+    fn decoded(encoding: &[u8]) -> EncryptedContentInfo {
+        let (read, value) =
+            EncryptedContentInfo::decode(encoding, &DecodingOptions::default()).unwrap();
+        assert_eq!(read, encoding.len());
+        value
+    }
+
+    // How many times `pattern` occurs in `encoding`
+    fn count(encoding: &[u8], pattern: &[u8]) -> usize {
+        encoding
+            .windows(pattern.len())
+            .filter(|window| *window == pattern)
+            .count()
+    }
+
+    #[test]
+    fn the_fields_and_the_content_decode_as_an_encrypted_content_info_under_ber_and_cer() {
+        let content: Vec<u8> = (0..2500u32).map(|i| i as u8).collect();
+        for rules in [EncodingOptions::BER, EncodingOptions::CER] {
+            for content in [None, Some(&[][..]), Some(&content[..])] {
+                let encoding = written(&rules, content).unwrap();
+                assert_eq!(&encoding[..2], [0x30, 0x80]);
+                assert_eq!(decoded(&encoding), info(content));
+            }
+        }
+    }
+
+    #[test]
+    fn the_content_is_cut_into_segments_of_1000_octets_the_last_one_shorter() {
+        let encoding = written(&EncodingOptions::CER, Some(&[0xC3; 2500])).unwrap();
+        assert_eq!(count(&encoding, &[0xA0, 0x80]), 1);
+        assert_eq!(count(&encoding, &[0x04, 0x82, 0x03, 0xE8]), 2);
+        assert_eq!(count(&encoding, &[0x04, 0x82, 0x01, 0xF4]), 1);
+    }
+
+    #[test]
+    fn leaving_content_octet_uncalled_leaves_the_field_absent() {
+        let encoding = written(&EncodingOptions::CER, None).unwrap();
+        assert_eq!(count(&encoding, &[0xA0]), 0);
+        assert_eq!(decoded(&encoding).encrypted_content(), None);
+    }
+
+    #[test]
+    fn every_call_of_content_octet_gives_the_same_stream() {
+        let mut writer = Asn1Writer::new(Vec::new());
+        let mut fields = EncryptedContentInfoWriter::new(&mut writer, &EncodingOptions::BER);
+        fields.init().unwrap();
+        fields.write_content_type(&ContentType::DATA.oid()).unwrap();
+        fields
+            .write_content_encryption_algorithm(&alg("1.2.3"))
+            .unwrap();
+        fields.content_octet().unwrap().write_all(b"ab").unwrap();
+        fields.content_octet().unwrap().write_all(b"cd").unwrap();
+        fields.finish().unwrap();
+        assert_eq!(decoded(&writer.into_inner()), info(Some(b"abcd")));
+    }
+
+    #[test]
+    fn an_owned_writer_comes_back_from_finish() {
+        let mut fields =
+            EncryptedContentInfoWriter::new(Asn1Writer::new(Vec::new()), &EncodingOptions::BER);
+        fields.init().unwrap();
+        fields.write_content_type(&ContentType::DATA.oid()).unwrap();
+        fields
+            .write_content_encryption_algorithm(&alg("1.2.3"))
+            .unwrap();
+        let encoding = fields.finish().unwrap().into_inner();
+        assert_eq!(decoded(&encoding), info(None));
+    }
+
+    #[test]
+    fn der_is_refused_by_init_with_nothing_written() {
+        let mut writer = Asn1Writer::new(Vec::new());
+        let mut fields = EncryptedContentInfoWriter::new(&mut writer, &EncodingOptions::DER);
+        let error = fields.init().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        drop(fields);
+        assert!(writer.into_inner().is_empty());
+    }
+
+    #[test]
+    fn calls_out_of_order_are_invalid_input() {
+        let mut writer = Asn1Writer::new(Vec::new());
+        let mut fields = EncryptedContentInfoWriter::new(&mut writer, &EncodingOptions::BER);
+        let kind = |result: io::Result<()>| result.unwrap_err().kind();
+        let oid = ContentType::DATA.oid();
+
+        assert_eq!(
+            kind(fields.write_content_type(&oid)),
+            io::ErrorKind::InvalidInput
+        );
+        fields.init().unwrap();
+        assert_eq!(kind(fields.init()), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            kind(fields.write_content_encryption_algorithm(&alg("1.2.3"))),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            kind(fields.content_octet().map(drop)),
+            io::ErrorKind::InvalidInput
+        );
+        fields.write_content_type(&oid).unwrap();
+        assert_eq!(
+            kind(fields.write_content_type(&oid)),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(kind(fields.finish().map(drop)), io::ErrorKind::InvalidInput);
+    }
 }
