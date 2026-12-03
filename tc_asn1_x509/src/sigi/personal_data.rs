@@ -15,6 +15,7 @@
 //! because a CHOICE cannot take an implicit tag; the other tags are IMPLICIT.
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
     Asn1GeneralizedTime, Asn1Integer, Asn1PrintableString, Asn1Reader, Asn1Writer, Decode,
@@ -159,7 +160,7 @@ impl DecodeInner for PersonalData {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        crate::decoding::decode_tagged(reader, Self::TAG, context)
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 

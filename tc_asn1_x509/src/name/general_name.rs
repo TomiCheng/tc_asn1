@@ -28,6 +28,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1Error, Asn1Ia5String, Asn1Object, Asn1OctetString, Asn1Oid, Asn1Reader, Asn1Writer, Decode,
     DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions,
@@ -198,19 +199,18 @@ impl DecodeInner for GeneralName {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        use crate::decoding::{decode_contents, decode_explicit};
-        let value = match crate::decoding::single_tag(reader) {
-            Some(0xA0) => Self::OtherName(decode_contents(reader, context)?),
-            Some(0x81) => Self::Rfc822Name(decode_contents(reader, context)?),
-            Some(0x82) => Self::DnsName(decode_contents(reader, context)?),
-            Some(0xA3) => {
+        let value = match reader.tag() {
+            [0xA0] => Self::OtherName(reader.decode_contents(context)?),
+            [0x81] => Self::Rfc822Name(reader.decode_contents(context)?),
+            [0x82] => Self::DnsName(reader.decode_contents(context)?),
+            [0xA3] => {
                 Self::X400Address(DecodeInner::decode_inner_from_reader(reader, context)?)
             }
-            Some(0xA4) => Self::DirectoryName(decode_explicit(reader, context)?),
-            Some(0xA5) => Self::EdiPartyName(decode_contents(reader, context)?),
-            Some(0x86) => Self::Uri(decode_contents(reader, context)?),
-            Some(0x87) => Self::IpAddress(decode_contents(reader, context)?),
-            Some(0x88) => Self::RegisteredId(decode_contents(reader, context)?),
+            [0xA4] => Self::DirectoryName(reader.decode_explicit(context)?),
+            [0xA5] => Self::EdiPartyName(reader.decode_contents(context)?),
+            [0x86] => Self::Uri(reader.decode_contents(context)?),
+            [0x87] => Self::IpAddress(reader.decode_contents(context)?),
+            [0x88] => Self::RegisteredId(reader.decode_contents(context)?),
             _ => return Err(Asn1Error::UnexpectedTag.into()),
         };
         Ok(value)

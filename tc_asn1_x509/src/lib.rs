@@ -44,7 +44,6 @@ pub mod alg;
 pub mod attr;
 pub mod cert;
 pub mod crl;
-mod decoding;
 pub mod ext;
 pub mod name;
 pub mod netscape;

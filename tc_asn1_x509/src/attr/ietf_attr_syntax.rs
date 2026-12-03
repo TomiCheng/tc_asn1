@@ -15,6 +15,7 @@
 use std::io::{self, Read, Write};
 use std::mem;
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
     Asn1Error, Asn1OctetString, Asn1Oid, Asn1Reader, Asn1SequenceOf, Asn1Utf8String, Asn1Writer,
@@ -44,12 +45,12 @@ impl DecodeInner for IetfAttrValue {
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
         // BER may send OCTET STRING and UTF8String in constructed form
-        Ok(match crate::decoding::single_tag(reader) {
-            Some(0x04 | 0x24) => {
+        Ok(match reader.tag() {
+            [0x04 | 0x24] => {
                 Self::Octets(Asn1OctetString::decode_inner_from_reader(reader, context)?)
             }
-            Some(0x06) => Self::Oid(Asn1Oid::decode_inner_from_reader(reader, context)?),
-            Some(0x0c | 0x2c) => {
+            [0x06] => Self::Oid(Asn1Oid::decode_inner_from_reader(reader, context)?),
+            [0x0c | 0x2c] => {
                 Self::String(Asn1Utf8String::decode_inner_from_reader(reader, context)?)
             }
             _ => return Err(Asn1Error::UnexpectedTag.into()),
@@ -177,7 +178,7 @@ impl DecodeInner for IetfAttrSyntax {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        crate::decoding::decode_tagged(reader, Self::TAG, context)
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 

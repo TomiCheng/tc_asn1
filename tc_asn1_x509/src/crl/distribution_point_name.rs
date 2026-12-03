@@ -11,6 +11,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
     EncodeTagged, EncodingOptions,
@@ -83,11 +84,9 @@ impl DecodeInner for DistributionPointName {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        Ok(match crate::decoding::single_tag(reader) {
-            Some(0xA0) => Self::FullName(crate::decoding::decode_contents(reader, context)?),
-            Some(0xA1) => {
-                Self::NameRelativeToCrlIssuer(crate::decoding::decode_contents(reader, context)?)
-            }
+        Ok(match reader.tag() {
+            [0xA0] => Self::FullName(reader.decode_contents(context)?),
+            [0xA1] => Self::NameRelativeToCrlIssuer(reader.decode_contents(context)?),
             _ => return Err(Asn1Error::UnexpectedTag.into()),
         })
     }

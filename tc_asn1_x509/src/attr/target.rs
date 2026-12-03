@@ -12,6 +12,7 @@
 //! supported, and `[2]` is `UnexpectedTag`.
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
     EncodeTagged, EncodingOptions,
@@ -62,13 +63,13 @@ impl DecodeInner for Target {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let wrap: fn(GeneralName) -> Self = match crate::decoding::single_tag(reader) {
-            Some(0xa0) => Self::Name,
-            Some(0xa1) => Self::Group,
+        let wrap: fn(GeneralName) -> Self = match reader.tag() {
+            [0xa0] => Self::Name,
+            [0xa1] => Self::Group,
             _ => return Err(Asn1Error::UnexpectedTag.into()),
         };
         // the EXPLICIT tag holds exactly one GeneralName
-        Ok(wrap(crate::decoding::decode_explicit(reader, context)?))
+        Ok(wrap(reader.decode_explicit(context)?))
     }
 }
 

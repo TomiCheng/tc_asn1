@@ -14,6 +14,7 @@
 //! including its exclusion of other object types, belong to the validator.
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
     Asn1BitString, Asn1Enumerated, Asn1Error, Asn1Length, Asn1Oid, Asn1Reader, Asn1Writer, Decode,
@@ -142,7 +143,7 @@ impl DecodeInner for ObjectDigestInfo {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        crate::decoding::decode_tagged(reader, Self::TAG, context)
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 

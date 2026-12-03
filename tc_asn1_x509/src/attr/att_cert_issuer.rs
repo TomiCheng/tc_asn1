@@ -11,6 +11,7 @@
 
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
     Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
     EncodeTagged, EncodingOptions,
@@ -73,11 +74,9 @@ impl DecodeInner for AttCertIssuer {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        Ok(match crate::decoding::single_tag(reader) {
-            Some(0x30) => Self::V1Form(crate::decoding::decode_contents(reader, context)?),
-            Some(0xa0) => Self::from(crate::decoding::decode_contents::<_, V2Form>(
-                reader, context,
-            )?),
+        Ok(match reader.tag() {
+            [0x30] => Self::V1Form(reader.decode_contents(context)?),
+            [0xa0] => Self::from(reader.decode_contents::<V2Form>(context)?),
             _ => return Err(Asn1Error::UnexpectedTag.into()),
         })
     }

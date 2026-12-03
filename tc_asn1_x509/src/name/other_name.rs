@@ -16,6 +16,7 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
     Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Reader, Asn1Utf8String, Asn1Writer, Decode,
@@ -203,7 +204,7 @@ impl DecodeInner for OtherName {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        crate::decoding::decode_tagged(reader, Self::TAG, context)
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 

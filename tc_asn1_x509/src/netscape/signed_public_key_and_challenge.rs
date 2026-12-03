@@ -9,6 +9,7 @@
 //! ```
 use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
     Asn1BitString, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext,
@@ -88,7 +89,7 @@ impl DecodeInner for SignedPublicKeyAndChallenge {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        crate::decoding::decode_tagged(reader, Self::TAG, context)
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
