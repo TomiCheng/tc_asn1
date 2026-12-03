@@ -11,11 +11,12 @@
 //! The extension value is `SEQUENCE OF BiometricData`, read as
 //! `Asn1SequenceOf<BiometricData>`. Whether the hash matches the source data
 //! belongs to the verifier.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ia5String, Asn1OctetString, Asn1Ref, Children, Decode, DecodeContent,
-    DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
-    tag,
+    Asn1Ia5String, Asn1OctetString, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::{alg::AlgorithmIdentifier, qualified::TypeOfBiometricData};
@@ -35,7 +36,7 @@ use crate::{alg::AlgorithmIdentifier, qualified::TypeOfBiometricData};
 /// )
 /// .with_source_data_uri(Asn1Ia5String::new("https://example.com/photo.jpg")?);
 /// assert_eq!(picture.type_of_biometric_data(), &TypeOfBiometricData::Picture);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct BiometricData {
@@ -88,13 +89,18 @@ impl BiometricData {
 }
 
 impl DecodeContent for BiometricData {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let type_of_biometric_data = fields.get()?;
-        let hash_algorithm = fields.get()?;
-        let biometric_data_hash = fields.get()?;
-        let source_data_uri = fields.get_opt()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let type_of_biometric_data = fields.field(context)?;
+        let hash_algorithm = fields.field(context)?;
+        let biometric_data_hash = fields.field(context)?;
+        let source_data_uri = fields.field_opt(context)?;
+        fields.finish()?;
         Ok(Self {
             type_of_biometric_data,
             hash_algorithm,
@@ -105,20 +111,16 @@ impl DecodeContent for BiometricData {
 }
 
 impl DecodeInner for BiometricData {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for BiometricData {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.type_of_biometric_data.encoded_len(rules)
             + self.hash_algorithm.encoded_len(rules)
             + self.biometric_data_hash.encoded_len(rules)
@@ -128,14 +130,18 @@ impl EncodeContent for BiometricData {
                 .map_or(0, |value| value.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.type_of_biometric_data.encode(rules, out)?;
-        at += self.hash_algorithm.encode(rules, &mut out[at..])?;
-        at += self.biometric_data_hash.encode(rules, &mut out[at..])?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.type_of_biometric_data.encode_to_writer(rules, out)?;
+        self.hash_algorithm.encode_to_writer(rules, out)?;
+        self.biometric_data_hash.encode_to_writer(rules, out)?;
         if let Some(value) = &self.source_data_uri {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -148,12 +154,16 @@ impl Tagged for BiometricData {
 impl EncodeTagged for BiometricData {}
 
 impl Encode for BiometricData {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 

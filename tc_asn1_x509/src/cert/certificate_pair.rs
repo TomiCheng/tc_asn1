@@ -9,9 +9,11 @@
 //!
 //! Both fields use EXPLICIT tags, as Bouncy Castle reads them. `forward` holds a
 //! certificate issued to this CA and `reverse` one issued by it to another CA.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Children, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
+    Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
     EncodeContent, EncodeTagged, EncodingOptions, Explicit, Tagged, tag,
 };
 
@@ -30,7 +32,7 @@ const REVERSE: &[u8] = &[0xa1];
 /// let (_, certificate) = Certificate::decode(der, &DecodingOptions::default())?;
 /// let pair = CertificatePair::new(Some(certificate), None)?;
 /// assert!(pair.reverse().is_none());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct CertificatePair {
@@ -40,12 +42,9 @@ pub struct CertificatePair {
 
 impl CertificatePair {
     /// Creates a pair; both halves absent returns `MalformedValue`.
-    pub fn new(
-        forward: Option<Certificate>,
-        reverse: Option<Certificate>,
-    ) -> Result<Self, Asn1Error> {
+    pub fn new(forward: Option<Certificate>, reverse: Option<Certificate>) -> io::Result<Self> {
         if forward.is_none() && reverse.is_none() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self { forward, reverse })
     }
@@ -62,30 +61,31 @@ impl CertificatePair {
 }
 
 impl DecodeContent for CertificatePair {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let forward = fields.get_explicit_opt::<Certificate>(FORWARD)?;
-        let reverse = fields.get_explicit_opt::<Certificate>(REVERSE)?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let forward = fields.field_explicit_opt::<Certificate>(FORWARD, context)?;
+        let reverse = fields.field_explicit_opt::<Certificate>(REVERSE, context)?;
+        fields.finish()?;
         Self::new(forward, reverse)
     }
 }
 
 impl DecodeInner for CertificatePair {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for CertificatePair {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.forward
             .as_ref()
             .map_or(0, |value| Explicit::new(FORWARD, value).encoded_len(rules))
@@ -95,15 +95,18 @@ impl EncodeContent for CertificatePair {
                 .map_or(0, |value| Explicit::new(REVERSE, value).encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(value) = &self.forward {
-            at += Explicit::new(FORWARD, value).encode(rules, &mut out[at..])?;
+            Explicit::new(FORWARD, value).encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.reverse {
-            at += Explicit::new(REVERSE, value).encode(rules, &mut out[at..])?;
+            Explicit::new(REVERSE, value).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -116,17 +119,22 @@ impl Tagged for CertificatePair {
 impl EncodeTagged for CertificatePair {}
 
 impl Encode for CertificatePair {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::CertificatePair;
@@ -159,12 +167,15 @@ mod tests {
     #[test]
     fn an_empty_pair_is_rejected_when_constructed_or_decoded() {
         assert_eq!(
-            CertificatePair::new(None, None),
-            Err(Asn1Error::MalformedValue)
+            failure(CertificatePair::new(None, None)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         assert_eq!(
-            CertificatePair::decode_der(b"\x30\x00", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(CertificatePair::decode_der(
+                b"\x30\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 

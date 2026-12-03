@@ -6,12 +6,12 @@
 //! ```
 //!
 //! Criticality and certification path processing belong to the validator.
-
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 /// Number of additional certificates before anyPolicy is inhibited.
@@ -24,7 +24,7 @@ use tc_asn1::{
 ///
 /// let limit = InhibitAnyPolicy::new(0)?;
 /// assert_eq!(limit.to_string(), "0");
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct InhibitAnyPolicy {
@@ -33,10 +33,10 @@ pub struct InhibitAnyPolicy {
 
 impl InhibitAnyPolicy {
     /// Creates a non-negative skip count. Negative values are `MalformedValue`.
-    pub fn new(skip_certs: impl Into<Asn1Integer>) -> Result<Self, Asn1Error> {
+    pub fn new(skip_certs: impl Into<Asn1Integer>) -> io::Result<Self> {
         let skip_certs = skip_certs.into();
         if skip_certs.is_negative() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self { skip_certs })
     }
@@ -54,28 +54,37 @@ impl fmt::Display for InhibitAnyPolicy {
 }
 
 impl DecodeContent for InhibitAnyPolicy {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        Self::new(Asn1Integer::decode_content(value, context)?)
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::new(Asn1Integer::decode_content_from_reader(reader, context)?)
     }
 }
 
 impl DecodeInner for InhibitAnyPolicy {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, n) = Asn1Integer::decode_inner(buff, context)?;
-        Ok((used, Self::new(n)?))
+    ) -> io::Result<Self> {
+        let n = Asn1Integer::decode_inner_from_reader(reader, context)?;
+        Self::new(n)
     }
 }
 
 impl EncodeContent for InhibitAnyPolicy {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.skip_certs.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.skip_certs.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.skip_certs.encode_content_to_writer(rules, out)
     }
 }
 
@@ -88,17 +97,22 @@ impl Tagged for InhibitAnyPolicy {
 impl EncodeTagged for InhibitAnyPolicy {}
 
 impl Encode for InhibitAnyPolicy {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::InhibitAnyPolicy;
@@ -122,20 +136,26 @@ mod tests {
     #[test]
     fn negative_counts_and_non_integer_tags_are_rejected() {
         assert!(matches!(
-            InhibitAnyPolicy::decode(b"\x02\x01\xff", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(InhibitAnyPolicy::decode(
+                b"\x02\x01\xff",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            InhibitAnyPolicy::decode(b"\x05\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(InhibitAnyPolicy::decode(
+                b"\x05\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
     #[test]
     fn zero_is_a_valid_skip_count_but_negative_counts_are_not() {
         assert!(matches!(
-            InhibitAnyPolicy::new(-1),
-            Err(Asn1Error::MalformedValue)
+            failure(InhibitAnyPolicy::new(-1)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert_eq!(InhibitAnyPolicy::new(0).unwrap().skip_certs(), &0.into());
     }

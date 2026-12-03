@@ -14,11 +14,13 @@
 //! signature means and how to check it belongs to a layer with the
 //! algorithms; this type only hands over the three pieces.
 
-use alloc::vec::Vec;
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Any, Asn1BitString, Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, DecodingOptions, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    tag,
 };
 use tc_asn1_x500::Name;
 
@@ -65,12 +67,12 @@ use crate::{
 /// let (signed, algorithm, signature) = (back.tbs_raw(), back.signature_algorithm(), back.signature_value());
 /// assert_eq!(algorithm.to_string(), "1.3.101.112");
 /// # let _ = (signed, signature);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Certificate {
     tbs: TbsCertificate,
-    tbs_raw: Vec<u8>,
+    tbs_raw: Asn1Any,
     signature_algorithm: AlgorithmIdentifier,
     signature_value: Asn1BitString,
 }
@@ -79,8 +81,12 @@ impl Certificate {
     /// From a TBS and the signature computed over its DER encoding, which
     /// becomes the octets this certificate carries. The signature algorithm
     /// is the one the TBS names.
-    pub fn new(tbs: TbsCertificate, signature_value: Asn1BitString) -> Result<Self, Asn1Error> {
-        let tbs_raw = tbs.encode_to_vec(&EncodingOptions::DER)?;
+    pub fn new(tbs: TbsCertificate, signature_value: Asn1BitString) -> io::Result<Self> {
+        let tbs_raw = Asn1Any::decode(
+            &tbs.encode_to_vec(&EncodingOptions::DER)?,
+            &DecodingOptions::default(),
+        )?
+        .1;
         Ok(Self {
             signature_algorithm: tbs.signature().clone(),
             tbs,
@@ -97,7 +103,7 @@ impl Certificate {
     /// The `tbsCertificate` octets as received, or as first encoded: what
     /// the signature covers.
     pub fn tbs_raw(&self) -> &[u8] {
-        &self.tbs_raw
+        self.tbs_raw.raw()
     }
 
     /// Always equal to `tbs().signature()`, as RFC 5280 requires.
@@ -148,33 +154,25 @@ impl DecodeInner for Certificate {
     /// A `signatureAlgorithm` that differs from the TBS's `signature` is
     /// `MalformedValue` (RFC 5280 §4.1.1.2). Variable time: branches only
     /// on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let mut children = element.children(context)?;
-        let tbs_raw = match children.peek() {
-            Some(Ok(first)) => first.raw().to_vec(),
-            Some(Err(e)) => return Err(e),
-            None => return Err(Asn1Error::Truncated),
-        };
-        let tbs: TbsCertificate = children.get()?;
-        let signature_algorithm: AlgorithmIdentifier = children.get()?;
-        let signature_value: Asn1BitString = children.get()?;
-        children.end()?;
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context)?;
+        let tbs_raw: Asn1Any = children.field(context)?;
+        let (_, tbs) = TbsCertificate::decode_inner(tbs_raw.raw(), context)?;
+        let signature_algorithm: AlgorithmIdentifier = children.field(context)?;
+        let signature_value: Asn1BitString = children.field(context)?;
+        children.finish()?;
         if signature_algorithm != *tbs.signature() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
-        Ok((
-            element.total_len(),
-            Self {
-                tbs,
-                tbs_raw,
-                signature_algorithm,
-                signature_value,
-            },
-        ))
+        Ok(Self {
+            tbs,
+            tbs_raw,
+            signature_algorithm,
+            signature_value,
+        })
     }
 }
 
@@ -188,40 +186,45 @@ impl EncodeContent for Certificate {
     /// The TBS octets are written as kept, whatever the rules, so that the
     /// signature stays valid; only the two fields after it follow `rules`.
     /// Variable time: branches only on the structure.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.tbs_raw.len()
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
+        self.tbs_raw.encoded_len(rules)
             + self.signature_algorithm.encoded_len(rules)
             + self.signature_value.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let raw = self.tbs_raw.len();
-        out.get_mut(..raw)
-            .ok_or(Asn1Error::BufferTooSmall)?
-            .copy_from_slice(&self.tbs_raw);
-        let mut at = raw;
-        at += self.signature_algorithm.encode(rules, &mut out[at..])?;
-        at += self.signature_value.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.tbs_raw.encode_to_writer(rules, out)?;
+        self.signature_algorithm.encode_to_writer(rules, out)?;
+        self.signature_value.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for Certificate {}
 
 impl Encode for Certificate {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -258,8 +261,11 @@ mod tests {
         let (_, certificate) = Certificate::decode(&bytes, &options()).unwrap();
         // the TBS inside is BER, and comes back byte for byte
         assert!(matches!(
-            TbsCertificate::decode_der(certificate.tbs_raw(), &options()),
-            Err(Asn1Error::NotDer)
+            failure(TbsCertificate::decode_der(
+                certificate.tbs_raw(),
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
         assert_eq!(certificate.encode_to_vec(&der()).unwrap(), bytes);
     }
@@ -285,8 +291,8 @@ mod tests {
         let mut bytes = RFC_8410.to_vec();
         bytes[236] = 0x71; // 1.3.101.112 -> 1.3.101.113 (Ed448) in signatureAlgorithm only
         assert!(matches!(
-            Certificate::decode(&bytes, &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(Certificate::decode(&bytes, &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
@@ -297,15 +303,15 @@ mod tests {
         no_signature[2] = 0x00;
         no_signature[3] = 0xe9; // 237 - 4
         assert!(matches!(
-            Certificate::decode(&no_signature, &options()),
-            Err(Asn1Error::Truncated)
+            failure(Certificate::decode(&no_signature, &options())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
         let mut extra = bytes.clone();
         extra.extend_from_slice(&[0x05, 0x00]);
         extra[3] += 2;
         assert!(matches!(
-            Certificate::decode(&extra, &options()),
-            Err(Asn1Error::TrailingData)
+            failure(Certificate::decode(&extra, &options())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 }

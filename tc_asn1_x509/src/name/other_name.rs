@@ -13,11 +13,12 @@
 //! value is; which kind a UTF8String is, the caller reads off the OID.
 //! Inside a GeneralName the SEQUENCE tag is replaced by `A0`, on its own
 //! it is `30`.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Ref, Asn1Utf8String, Children, Decode,
+    Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Reader, Asn1Utf8String, Asn1Writer, Decode,
     DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
     EncodingOptions, Explicit, Tagged, tag,
 };
@@ -57,28 +58,25 @@ impl DecodeInner for OtherNameValue {
     /// A UTF8String or IA5String by tag, anything else as an
     /// [`Asn1Object`]. Variable time: branches only on the encoding
     /// structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        if element.tag() == Asn1Utf8String::TAG {
-            let (used, value) = Asn1Utf8String::decode_inner(buff, context)?;
-            Ok((used, Self::Utf8String(value)))
-        } else if element.tag() == Asn1Ia5String::TAG {
-            let (used, value) = Asn1Ia5String::decode_inner(buff, context)?;
-            Ok((used, Self::Ia5String(value)))
+    ) -> io::Result<Self> {
+        let header = reader.header();
+        Ok(if header.starts_with(Asn1Utf8String::TAG) {
+            Self::Utf8String(Asn1Utf8String::decode_inner_from_reader(reader, context)?)
+        } else if header.starts_with(Asn1Ia5String::TAG) {
+            Self::Ia5String(Asn1Ia5String::decode_inner_from_reader(reader, context)?)
         } else {
-            let (used, value) = Asn1Object::decode_inner(buff, context)?;
-            Ok((used, Self::Other(value)))
-        }
+            Self::Other(Asn1Object::decode_inner_from_reader(reader, context)?)
+        })
     }
 }
 
 impl Decode for OtherNameValue {}
 
 impl EncodeContent for OtherNameValue {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::Utf8String(s) => s.content_len(rules),
             Self::Ia5String(s) => s.content_len(rules),
@@ -86,11 +84,15 @@ impl EncodeContent for OtherNameValue {
         }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::Utf8String(s) => s.encode_content(rules, out),
-            Self::Ia5String(s) => s.encode_content(rules, out),
-            Self::Other(object) => object.encode_content(rules, out),
+            Self::Utf8String(s) => s.encode_content_to_writer(rules, out),
+            Self::Ia5String(s) => s.encode_content_to_writer(rules, out),
+            Self::Other(object) => object.encode_content_to_writer(rules, out),
         }
     }
 }
@@ -99,7 +101,7 @@ impl EncodeTagged for OtherNameValue {}
 
 /// Each alternative writes its own identifier.
 impl Encode for OtherNameValue {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::Utf8String(s) => s.encoded_len(rules),
             Self::Ia5String(s) => s.encoded_len(rules),
@@ -107,11 +109,15 @@ impl Encode for OtherNameValue {
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::Utf8String(s) => s.encode(rules, out),
-            Self::Ia5String(s) => s.encode(rules, out),
-            Self::Other(object) => object.encode(rules, out),
+            Self::Utf8String(s) => s.encode_to_writer(rules, out),
+            Self::Ia5String(s) => s.encode_to_writer(rules, out),
+            Self::Other(object) => object.encode_to_writer(rules, out),
         }
     }
 }
@@ -121,7 +127,7 @@ impl Encode for OtherNameValue {
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Asn1Oid, Asn1Utf8String, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1Oid, Asn1Utf8String, Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x509::name::{OtherName, OtherNameValue};
 ///
 /// // A Microsoft user principal name: the OID says the value is a UTF8String.
@@ -135,7 +141,7 @@ impl Encode for OtherNameValue {
 /// let (_, back) = OtherName::decode(&der, &DecodingOptions::default())?;
 /// let OtherNameValue::Utf8String(text) = back.value() else { panic!() };
 /// assert_eq!(text.as_str(), "alice@example.com");
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct OtherName {
@@ -176,25 +182,28 @@ impl fmt::Display for OtherName {
 }
 
 impl DecodeContent for OtherName {
+    const CONSTRUCTED: bool = true;
+
     /// The two fields, as under `30` on its own or `A0` inside a
     /// GeneralName.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let type_id = fields.get()?;
-        let value = fields.get_explicit([0xA0])?;
-        fields.end()?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let type_id = fields.field(context)?;
+        let value = fields.field_explicit([0xA0], context)?;
+        fields.finish()?;
         Ok(Self { type_id, value })
     }
 }
 
 impl DecodeInner for OtherName {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
@@ -205,32 +214,42 @@ impl Tagged for OtherName {
 }
 
 impl EncodeContent for OtherName {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.type_id.encoded_len(rules) + Explicit::new(&[0xA0], &self.value).encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.type_id.encode(rules, out)?;
-        at += Explicit::new(&[0xA0], &self.value).encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.type_id.encode_to_writer(rules, out)?;
+        Explicit::new(&[0xA0], &self.value).encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for OtherName {}
 
 impl Encode for OtherName {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1Error, Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Utf8String, Decode, DecodingOptions,
@@ -279,7 +298,7 @@ mod tests {
         // KRB5PrincipalName-shaped: a SEQUENCE lands in Other as a tree
         let krb = OtherName::new(
             "1.3.6.1.5.2.2".parse::<Asn1Oid>().unwrap(),
-            Asn1Object::sequence(alloc::vec![Asn1Object::from(Asn1Utf8String::new("REALM"))]),
+            Asn1Object::sequence(std::vec![Asn1Object::from(Asn1Utf8String::new("REALM"))]),
         );
         let der = krb.encode_to_vec(&EncodingOptions::DER).unwrap();
         assert_eq!(&der[der.len() - 11..], b"\xa0\x09\x30\x07\x0c\x05REALM");
@@ -295,22 +314,22 @@ mod tests {
     #[test]
     fn a_value_outside_the_wrapper_or_a_second_one_inside_is_rejected() {
         assert!(matches!(
-            OtherName::decode(
+            failure(OtherName::decode(
                 b"\x30\x0f\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x14\x02\x03\x0c\x01u",
                 &options()
-            ),
-            Err(Asn1Error::UnexpectedTag)
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            OtherName::decode(
+            failure(OtherName::decode(
                 b"\x30\x16\x06\x0a\x2b\x06\x01\x04\x01\x82\x37\x14\x02\x03\xa0\x08\x0c\x01u\x0c\x01v\x05\x00",
                 &options()
-            ),
-            Err(Asn1Error::TrailingData)
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         assert!(matches!(
-            OtherName::decode(b"\x30\x00", &options()),
-            Err(Asn1Error::Truncated)
+            failure(OtherName::decode(b"\x30\x00", &options())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
     }
 }

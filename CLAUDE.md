@@ -23,15 +23,12 @@ The crate list and workspace-wide checks live in the root
 `tc_asn1` requires the standard library, since its reader and writer work over
 `std::io`; it has two optional features, off by default, `zeroize` and
 `chrono`, each adding one dependency (`tc_zeroize`, `chrono`), and without
-them the crate has no dependencies. `tc_asn1_x500` 0.3 is ported to it and
-requires `std` as well. `tc_asn1_x509` is `no_std` + `alloc` and, until it is
-ported to 0.3, depends on the `tc_asn1` 0.2 and `tc_asn1_x500` 0.2 releases
-from crates.io rather than the workspace crates.
+them the crate has no dependencies. `tc_asn1_x500` and `tc_asn1_x509` 0.3
+are ported to it and require `std` as well.
 `tc_asn1_x500` has no features and depends on `tc_asn1` alone; `tc_asn1_x509`
 depends on `tc_asn1` and `tc_asn1_x500`, and its optional `chrono` feature adds
 `chrono` and turns on `tc_asn1`'s — CI enforces each with `cargo tree` on the
-`wasm32-unknown-unknown` target, and on `aarch64-unknown-none` for the
-`no_std` crates. `tc_asn1_x509`'s
+`wasm32-unknown-unknown` target. `tc_asn1_x509`'s
 `Time` is the RFC 5280 profile: it refuses a GeneralizedTime with fractional
 seconds, which `tc_asn1` accepts, and writes its times to the second. The codec carries no protocol knowledge: OIDs, attribute types,
 extensions and profiles belong to the crates built on it, such as

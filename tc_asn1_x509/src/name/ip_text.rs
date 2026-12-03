@@ -5,8 +5,6 @@
 //! with `IPAddress`, so the parsers below only see well-formed input; they
 //! still return `None` rather than panic.
 
-use alloc::vec::Vec;
-
 use super::ip_address::{
     is_valid_ipv4, is_valid_ipv4_with_netmask, is_valid_ipv6, is_valid_ipv6_with_netmask,
 };

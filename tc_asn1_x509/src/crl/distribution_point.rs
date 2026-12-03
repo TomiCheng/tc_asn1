@@ -10,12 +10,13 @@
 //!
 //! The CHOICE-valued distribution point name is EXPLICIT; the other fields
 //! are IMPLICIT. A point must include a name or a CRL issuer, or both.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
-    EncodingOptions, Explicit, Implicit, Tagged, tag,
+    Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
+    EncodeTagged, EncodingOptions, Explicit, Implicit, Tagged, tag,
 };
 
 use crate::{
@@ -38,7 +39,7 @@ use crate::{
 /// let point = DistributionPoint::new(Some(names.into()), None, None)?;
 /// let der = point.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(DistributionPoint::decode_der(&der, &DecodingOptions::default())?.1, point);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct DistributionPoint {
@@ -55,9 +56,9 @@ impl DistributionPoint {
         distribution_point: Option<DistributionPointName>,
         reasons: Option<ReasonFlags>,
         crl_issuer: Option<GeneralNames>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if distribution_point.is_none() && crl_issuer.is_none() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             distribution_point,
@@ -102,17 +103,16 @@ impl fmt::Display for DistributionPoint {
 }
 
 impl DecodeInner for DistributionPoint {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let point = fields.get_explicit_opt::<DistributionPointName>([0xA0])?;
-        let reasons = fields.get_implicit_opt::<ReasonFlags>([0x81])?;
-        let issuer = fields.get_implicit_opt::<GeneralNames>([0xA2])?;
-        fields.end()?;
-        Ok((element.total_len(), Self::new(point, reasons, issuer)?))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let point = fields.field_explicit_opt::<DistributionPointName>([0xA0], context)?;
+        let reasons = fields.field_implicit_opt::<ReasonFlags>([0x81], context)?;
+        let issuer = fields.field_implicit_opt::<GeneralNames>([0xA2], context)?;
+        fields.finish()?;
+        Self::new(point, reasons, issuer)
     }
 }
 
@@ -123,7 +123,7 @@ impl Tagged for DistributionPoint {
 }
 
 impl EncodeContent for DistributionPoint {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.distribution_point
             .as_ref()
             .map_or(0, |v| Explicit::new(&[0xA0], v).encoded_len(rules))
@@ -137,36 +137,45 @@ impl EncodeContent for DistributionPoint {
                 .map_or(0, |v| Implicit::new(&[0xA2], v).encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(v) = &self.distribution_point {
-            at += Explicit::new(&[0xA0], v).encode(rules, &mut out[at..])?;
+            Explicit::new(&[0xA0], v).encode_to_writer(rules, out)?;
         }
         if let Some(v) = &self.reasons {
-            at += Implicit::new(&[0x81], v).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x81], v).encode_to_writer(rules, out)?;
         }
         if let Some(v) = &self.crl_issuer {
-            at += Implicit::new(&[0xA2], v).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0xA2], v).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
 impl EncodeTagged for DistributionPoint {}
 
 impl Encode for DistributionPoint {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::ToString, vec};
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -229,14 +238,14 @@ mod tests {
     fn neither_a_name_nor_an_issuer_is_rejected_with_or_without_reasons() {
         for reasons in [None, Some(ReasonFlags::KEY_COMPROMISE)] {
             assert!(matches!(
-                DistributionPoint::new(None, reasons, None),
-                Err(Asn1Error::MalformedValue)
+                failure(DistributionPoint::new(None, reasons, None)),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
         for wire in [&b"\x30\x00"[..], b"\x30\x04\x81\x02\x06\x40"] {
             assert!(matches!(
-                DistributionPoint::decode(wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(DistributionPoint::decode(wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
     }
@@ -248,8 +257,8 @@ mod tests {
             b"\x30\x0a\xa2\x08\x30\x06\x82\x04x.tw",
         ] {
             assert!(matches!(
-                DistributionPoint::decode(wire, &DecodingOptions::default()),
-                Err(Asn1Error::UnexpectedTag)
+                failure(DistributionPoint::decode(wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::UnexpectedTag))
             ));
         }
         for wire in [
@@ -257,8 +266,8 @@ mod tests {
             b"\x30\x0c\xa2\x06\x82\x04x.tw\x81\x02\x06\x40",
         ] {
             assert!(matches!(
-                DistributionPoint::decode(wire, &DecodingOptions::default()),
-                Err(Asn1Error::TrailingData)
+                failure(DistributionPoint::decode(wire, &DecodingOptions::default())),
+                Err(Failure::Kind(ErrorKind::InvalidData))
             ));
         }
     }

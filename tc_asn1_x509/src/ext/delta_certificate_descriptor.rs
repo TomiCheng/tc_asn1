@@ -16,9 +16,11 @@
 //! An absent field means the delta certificate repeats the base certificate's
 //! value. Rebuilding the delta certificate and checking its signature belong to
 //! the caller.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Asn1Integer, Asn1Ref, Children, Decode, DecodeContent, DecodeInner,
+    Asn1BitString, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
     DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Explicit, Tagged, tag,
 };
 use tc_asn1_x500::Name;
@@ -50,7 +52,7 @@ const EXTENSIONS: &[u8] = &[0xa4];
 /// )
 /// .with_subject(base.subject().clone());
 /// assert!(delta.issuer().is_none());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct DeltaCertificateDescriptor {
@@ -155,17 +157,22 @@ impl DeltaCertificateDescriptor {
 }
 
 impl DecodeContent for DeltaCertificateDescriptor {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let serial_number = fields.get()?;
-        let signature = fields.get_explicit_opt::<AlgorithmIdentifier>(SIGNATURE)?;
-        let issuer = fields.get_explicit_opt::<Name>(ISSUER)?;
-        let validity = fields.get_explicit_opt::<Validity>(VALIDITY)?;
-        let subject = fields.get_explicit_opt::<Name>(SUBJECT)?;
-        let subject_public_key_info = fields.get()?;
-        let extensions = fields.get_explicit_opt::<Extensions>(EXTENSIONS)?;
-        let signature_value = fields.get()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let serial_number = fields.field(context)?;
+        let signature = fields.field_explicit_opt::<AlgorithmIdentifier>(SIGNATURE, context)?;
+        let issuer = fields.field_explicit_opt::<Name>(ISSUER, context)?;
+        let validity = fields.field_explicit_opt::<Validity>(VALIDITY, context)?;
+        let subject = fields.field_explicit_opt::<Name>(SUBJECT, context)?;
+        let subject_public_key_info = fields.field(context)?;
+        let extensions = fields.field_explicit_opt::<Extensions>(EXTENSIONS, context)?;
+        let signature_value = fields.field(context)?;
+        fields.finish()?;
         Ok(Self {
             serial_number,
             signature,
@@ -180,55 +187,55 @@ impl DecodeContent for DeltaCertificateDescriptor {
 }
 
 impl DecodeInner for DeltaCertificateDescriptor {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
+    }
+}
+
+fn explicit_len<T: Encode>(tag: &[u8], value: Option<&T>, rules: &EncodingOptions) -> u64 {
+    value.map_or(0, |value| Explicit::new(tag, value).encoded_len(rules))
+}
+
+fn write_explicit<T: Encode, W: Write>(
+    tag: &[u8],
+    value: Option<&T>,
+    rules: &EncodingOptions,
+    out: &mut Asn1Writer<W>,
+) -> io::Result<()> {
+    match value {
+        Some(value) => Explicit::new(tag, value).encode_to_writer(rules, out),
+        None => Ok(()),
     }
 }
 
 impl EncodeContent for DeltaCertificateDescriptor {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        let explicit = |tag: &[u8], value: Option<&dyn Encode>| {
-            value.map_or(0, |value| Explicit::new(tag, value).encoded_len(rules))
-        };
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.serial_number.encoded_len(rules)
-            + explicit(SIGNATURE, self.signature.as_ref().map(|v| v as &dyn Encode))
-            + explicit(ISSUER, self.issuer.as_ref().map(|v| v as &dyn Encode))
-            + explicit(VALIDITY, self.validity.as_ref().map(|v| v as &dyn Encode))
-            + explicit(SUBJECT, self.subject.as_ref().map(|v| v as &dyn Encode))
+            + explicit_len(SIGNATURE, self.signature.as_ref(), rules)
+            + explicit_len(ISSUER, self.issuer.as_ref(), rules)
+            + explicit_len(VALIDITY, self.validity.as_ref(), rules)
+            + explicit_len(SUBJECT, self.subject.as_ref(), rules)
             + self.subject_public_key_info.encoded_len(rules)
-            + explicit(
-                EXTENSIONS,
-                self.extensions.as_ref().map(|v| v as &dyn Encode),
-            )
+            + explicit_len(EXTENSIONS, self.extensions.as_ref(), rules)
             + self.signature_value.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.serial_number.encode(rules, out)?;
-        let optional: [(&[u8], Option<&dyn Encode>); 4] = [
-            (SIGNATURE, self.signature.as_ref().map(|v| v as &dyn Encode)),
-            (ISSUER, self.issuer.as_ref().map(|v| v as &dyn Encode)),
-            (VALIDITY, self.validity.as_ref().map(|v| v as &dyn Encode)),
-            (SUBJECT, self.subject.as_ref().map(|v| v as &dyn Encode)),
-        ];
-        for (tag, value) in optional {
-            if let Some(value) = value {
-                at += Explicit::new(tag, value).encode(rules, &mut out[at..])?;
-            }
-        }
-        at += self.subject_public_key_info.encode(rules, &mut out[at..])?;
-        if let Some(value) = &self.extensions {
-            at += Explicit::new(EXTENSIONS, value).encode(rules, &mut out[at..])?;
-        }
-        at += self.signature_value.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.serial_number.encode_to_writer(rules, out)?;
+        write_explicit(SIGNATURE, self.signature.as_ref(), rules, out)?;
+        write_explicit(ISSUER, self.issuer.as_ref(), rules, out)?;
+        write_explicit(VALIDITY, self.validity.as_ref(), rules, out)?;
+        write_explicit(SUBJECT, self.subject.as_ref(), rules, out)?;
+        self.subject_public_key_info.encode_to_writer(rules, out)?;
+        write_explicit(EXTENSIONS, self.extensions.as_ref(), rules, out)?;
+        self.signature_value.encode_to_writer(rules, out)
     }
 }
 
@@ -241,17 +248,22 @@ impl Tagged for DeltaCertificateDescriptor {
 impl EncodeTagged for DeltaCertificateDescriptor {}
 
 impl Encode for DeltaCertificateDescriptor {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{
         Asn1BitString, Asn1Error, Asn1Ref, Children, Decode, DecodingContext, DecodingOptions,
         Encode, EncodingOptions,
@@ -278,7 +290,7 @@ mod tests {
     }
 
     /// The tag of each top-level field, in wire order.
-    fn field_tags(wire: &[u8]) -> alloc::vec::Vec<u8> {
+    fn field_tags(wire: &[u8]) -> std::vec::Vec<u8> {
         let mut context = DecodingContext::new(DecodingOptions::default());
         let outer = Asn1Ref::parse(wire, &mut context).unwrap();
         Children::from_contents(outer.value(), &mut context)
@@ -330,8 +342,11 @@ mod tests {
                 .is_err()
         );
         assert!(matches!(
-            DeltaCertificateDescriptor::decode_der(b"\x31\x00", &options),
-            Err(Asn1Error::UnexpectedTag)
+            failure(DeltaCertificateDescriptor::decode_der(
+                b"\x31\x00",
+                &options
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

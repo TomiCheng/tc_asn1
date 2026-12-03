@@ -12,11 +12,13 @@
 //! BER-decoded signed fields. Signature verification and authorization are
 //! performed by the caller.
 
-use alloc::vec::Vec;
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Asn1Integer, Asn1Ref, Children, Decode, DecodeContent, DecodeInner,
-    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Any, Asn1BitString, Asn1Error, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeContent,
+    DecodeInner, DecodingContext, DecodingOptions, Encode, EncodeContent, EncodeTagged,
+    EncodingOptions, Tagged, tag,
 };
 use tc_asn1_x500::Attribute;
 
@@ -57,12 +59,12 @@ use crate::{
 /// let der = certificate.encode_to_vec(&EncodingOptions::DER)?;
 /// let decoded = AttributeCertificate::decode_der(&der, &DecodingOptions::default())?.1;
 /// assert_eq!(decoded.acinfo_raw(), certificate.acinfo_raw());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct AttributeCertificate {
     acinfo: AttributeCertificateInfo,
-    acinfo_raw: Vec<u8>,
+    acinfo_raw: Asn1Any,
     signature_algorithm: AlgorithmIdentifier,
     signature_value: Asn1BitString,
 }
@@ -73,8 +75,12 @@ impl AttributeCertificate {
     pub fn new(
         acinfo: AttributeCertificateInfo,
         signature_value: Asn1BitString,
-    ) -> Result<Self, Asn1Error> {
-        let acinfo_raw = acinfo.encode_to_vec(&EncodingOptions::DER)?;
+    ) -> io::Result<Self> {
+        let acinfo_raw = Asn1Any::decode(
+            &acinfo.encode_to_vec(&EncodingOptions::DER)?,
+            &DecodingOptions::default(),
+        )?
+        .1;
         Ok(Self {
             signature_algorithm: acinfo.signature().clone(),
             acinfo,
@@ -90,7 +96,7 @@ impl AttributeCertificate {
 
     /// Returns the signed octets, including the `acinfo` tag and length.
     pub fn acinfo_raw(&self) -> &[u8] {
-        &self.acinfo_raw
+        self.acinfo_raw.raw()
     }
 
     /// Returns the signature algorithm, always equal to the one in `acinfo`.
@@ -135,21 +141,22 @@ impl AttributeCertificate {
 }
 
 impl DecodeContent for AttributeCertificate {
+    const CONSTRUCTED: bool = true;
+
     /// The three fields, as under `30` on its own or under an IMPLICIT tag
     /// such as CMS's `[2]` v2AttrCert.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let acinfo_raw = match fields.peek() {
-            Some(Ok(value)) => value.raw().to_vec(),
-            Some(Err(error)) => return Err(error),
-            None => return Err(Asn1Error::Truncated),
-        };
-        let acinfo: AttributeCertificateInfo = fields.get()?;
-        let signature_algorithm = fields.get()?;
-        let signature_value = fields.get()?;
-        fields.end()?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let acinfo_raw: Asn1Any = fields.field(context)?;
+        let (_, acinfo) = AttributeCertificateInfo::decode_inner(acinfo_raw.raw(), context)?;
+        let signature_algorithm = fields.field(context)?;
+        let signature_value = fields.field(context)?;
+        fields.finish()?;
         if signature_algorithm != *acinfo.signature() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             acinfo,
@@ -161,31 +168,30 @@ impl DecodeContent for AttributeCertificate {
 }
 
 impl DecodeInner for AttributeCertificate {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for AttributeCertificate {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.acinfo_raw.len()
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
+        self.acinfo_raw.encoded_len(rules)
             + self.signature_algorithm.encoded_len(rules)
             + self.signature_value.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.acinfo_raw.len();
-        out.get_mut(..at)
-            .ok_or(Asn1Error::BufferTooSmall)?
-            .copy_from_slice(&self.acinfo_raw);
-        at += self.signature_algorithm.encode(rules, &mut out[at..])?;
-        at += self.signature_value.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.acinfo_raw.encode_to_writer(rules, out)?;
+        self.signature_algorithm.encode_to_writer(rules, out)?;
+        self.signature_value.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
@@ -198,18 +204,24 @@ impl Tagged for AttributeCertificate {
 impl EncodeTagged for AttributeCertificate {}
 
 impl Encode for AttributeCertificate {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1BitString, Asn1Error, Asn1GeneralizedTime, Asn1Oid, Decode, DecodingOptions, Encode,
@@ -282,8 +294,11 @@ mod tests {
         assert_eq!(decoded.acinfo_raw(), &wire[2..end + 2]);
         assert_eq!(decoded.encode_to_vec(&EncodingOptions::DER).unwrap(), wire);
         assert_eq!(
-            AttributeCertificate::decode_der(&wire, &DecodingOptions::default()),
-            Err(Asn1Error::NotDer)
+            failure(AttributeCertificate::decode_der(
+                &wire,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         );
     }
 
@@ -294,8 +309,11 @@ mod tests {
         let algorithm = 2 + value.acinfo_raw().len();
         wire[algorithm + 5] = 4;
         assert_eq!(
-            AttributeCertificate::decode_der(&wire, &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(AttributeCertificate::decode_der(
+                &wire,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 
@@ -305,22 +323,31 @@ mod tests {
         absent.truncate(absent.len() - 4);
         absent[1] -= 4;
         assert_eq!(
-            AttributeCertificate::decode_der(&absent, &DecodingOptions::default()),
-            Err(Asn1Error::Truncated)
+            failure(AttributeCertificate::decode_der(
+                &absent,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         );
         let mut wrong = certificate().encode_to_vec(&EncodingOptions::DER).unwrap();
         let tag = wrong.len() - 4;
         wrong[tag] = 4;
         assert_eq!(
-            AttributeCertificate::decode_der(&wrong, &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(AttributeCertificate::decode_der(
+                &wrong,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
         let mut extra = certificate().encode_to_vec(&EncodingOptions::DER).unwrap();
         extra.extend_from_slice(&[5, 0]);
         extra[1] += 2;
         assert_eq!(
-            AttributeCertificate::decode_der(&extra, &DecodingOptions::default()),
-            Err(Asn1Error::TrailingData)
+            failure(AttributeCertificate::decode_der(
+                &extra,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         );
     }
 }

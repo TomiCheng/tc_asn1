@@ -11,10 +11,12 @@
 //! DER of `RSAPublicKey` (RFC 3279 §2.3.1), for EC the uncompressed point
 //! (RFC 5480 §2.2), for Ed25519 the raw 32 octets (RFC 8410). The bit string
 //! is kept as is; interpreting it is the key type's job.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Asn1Ref, Children, Decode, DecodeContent, DecodeInner,
-    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1BitString, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::alg::AlgorithmIdentifier;
@@ -37,7 +39,7 @@ use crate::alg::AlgorithmIdentifier;
 /// assert_eq!(&out[12..], [0x11; 32]);
 /// let (_, back) = SubjectPublicKeyInfo::decode(&out, &DecodingOptions::default())?;
 /// assert_eq!(back.subject_public_key().as_bytes(), [0x11; 32]);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SubjectPublicKeyInfo {
@@ -66,12 +68,17 @@ impl SubjectPublicKeyInfo {
 }
 
 impl DecodeContent for SubjectPublicKeyInfo {
+    const CONSTRUCTED: bool = true;
+
     /// The contents alone, for an `[n] IMPLICIT SubjectPublicKeyInfo` field.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut children = Children::from_contents(value, context)?;
-        let algorithm: AlgorithmIdentifier = children.get()?;
-        let subject_public_key: Asn1BitString = children.get()?;
-        children.end()?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::from_contents(reader)?;
+        let algorithm: AlgorithmIdentifier = children.field(context)?;
+        let subject_public_key: Asn1BitString = children.field(context)?;
+        children.finish()?;
         Ok(Self {
             algorithm,
             subject_public_key,
@@ -80,13 +87,11 @@ impl DecodeContent for SubjectPublicKeyInfo {
 }
 
 impl DecodeInner for SubjectPublicKeyInfo {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, tag::SEQUENCE, context)
     }
 }
 
@@ -97,33 +102,42 @@ impl Tagged for SubjectPublicKeyInfo {
 }
 
 impl EncodeContent for SubjectPublicKeyInfo {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.algorithm.encoded_len(rules) + self.subject_public_key.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.algorithm.encode(rules, out)?;
-        at += self.subject_public_key.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.algorithm.encode_to_writer(rules, out)?;
+        self.subject_public_key.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for SubjectPublicKeyInfo {}
 
 impl Encode for SubjectPublicKeyInfo {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1BitString, Asn1Error, Asn1Object, Decode, DecodingOptions, Encode, EncodingOptions,
@@ -192,19 +206,19 @@ mod tests {
         let mut octet_key = ED25519;
         octet_key[9] = 0x04; // OCTET STRING where the BIT STRING belongs
         assert!(matches!(
-            SubjectPublicKeyInfo::decode(&octet_key, &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(SubjectPublicKeyInfo::decode(&octet_key, &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         let mut extra: Vec<u8> = ED25519.to_vec();
         extra.extend_from_slice(&[0x05, 0x00]);
         extra[1] += 2;
         assert!(matches!(
-            SubjectPublicKeyInfo::decode(&extra, &options()),
-            Err(Asn1Error::TrailingData)
+            failure(SubjectPublicKeyInfo::decode(&extra, &options())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         assert!(matches!(
-            SubjectPublicKeyInfo::decode(&ED25519[..9], &options()),
-            Err(Asn1Error::Truncated)
+            failure(SubjectPublicKeyInfo::decode(&ED25519[..9], &options())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
     }
 }

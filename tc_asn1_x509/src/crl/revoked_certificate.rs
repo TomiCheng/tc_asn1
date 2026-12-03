@@ -9,10 +9,12 @@
 //!
 //! Serial numbers are retained without imposing a machine-integer size limit.
 //! The enclosing CRL checks that entry extensions are used only with v2.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::{cert::Time, ext::Extensions};
@@ -26,7 +28,7 @@ use crate::{cert::Time, ext::Extensions};
 /// let entry = RevokedCertificate::new(42.into(), Time::new(2026, 1, 1, 0, 0, 0)?);
 /// let der = entry.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(RevokedCertificate::decode_der(&der, &DecodingOptions::default())?.1, entry);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RevokedCertificate {
@@ -68,41 +70,41 @@ impl RevokedCertificate {
 }
 
 impl DecodeInner for RevokedCertificate {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let user_certificate = fields.get()?;
-        let revocation_date = fields.get()?;
-        let extensions = fields.get_opt()?;
-        fields.end()?;
-        Ok((
-            element.total_len(),
-            Self {
-                user_certificate,
-                revocation_date,
-                extensions,
-            },
-        ))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let user_certificate = fields.field(context)?;
+        let revocation_date = fields.field(context)?;
+        let extensions = fields.field_opt(context)?;
+        fields.finish()?;
+        Ok(Self {
+            user_certificate,
+            revocation_date,
+            extensions,
+        })
     }
 }
 
 impl EncodeContent for RevokedCertificate {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.user_certificate.encoded_len(rules)
             + self.revocation_date.encoded_len(rules)
             + self.extensions.as_ref().map_or(0, |v| v.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.user_certificate.encode(rules, out)?;
-        at += self.revocation_date.encode(rules, &mut out[at..])?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.user_certificate.encode_to_writer(rules, out)?;
+        self.revocation_date.encode_to_writer(rules, out)?;
         if let Some(value) = &self.extensions {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -115,18 +117,24 @@ impl Tagged for RevokedCertificate {
 impl EncodeTagged for RevokedCertificate {}
 
 impl Encode for RevokedCertificate {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -171,15 +179,24 @@ mod tests {
     #[test]
     fn missing_dates_wrong_serial_tags_and_extra_fields_are_rejected() {
         for (wire, error) in [
-            (&b"\x30\x03\x02\x01\x01"[..], Asn1Error::Truncated),
-            (&b"\x30\x03\x0a\x01\x01"[..], Asn1Error::UnexpectedTag),
+            (
+                &b"\x30\x03\x02\x01\x01"[..],
+                Failure::Kind(ErrorKind::UnexpectedEof),
+            ),
+            (
+                &b"\x30\x03\x0a\x01\x01"[..],
+                Failure::Asn1(Asn1Error::UnexpectedTag),
+            ),
             (
                 &b"\x30\x14\x02\x01\x01\x17\x0d260101000000Z\x05\x00"[..],
-                Asn1Error::TrailingData,
+                Failure::Kind(ErrorKind::InvalidData),
             ),
         ] {
             assert_eq!(
-                RevokedCertificate::decode_der(wire, &DecodingOptions::default()),
+                failure(RevokedCertificate::decode_der(
+                    wire,
+                    &DecodingOptions::default()
+                )),
                 Err(error)
             );
         }

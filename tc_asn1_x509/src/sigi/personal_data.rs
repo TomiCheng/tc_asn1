@@ -13,9 +13,11 @@
 //!
 //! As in Bouncy Castle, `placeOfBirth` and `postalAddress` are EXPLICIT
 //! because a CHOICE cannot take an implicit tag; the other tags are IMPLICIT.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1GeneralizedTime, Asn1Integer, Asn1PrintableString, Asn1Ref, Children, Decode,
+    Asn1GeneralizedTime, Asn1Integer, Asn1PrintableString, Asn1Reader, Asn1Writer, Decode,
     DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
     EncodingOptions, Explicit, Implicit, Tagged, tag,
 };
@@ -40,7 +42,7 @@ const POSTAL_ADDRESS: &[u8] = &[0xa4];
 ///     .with_date_of_birth(Asn1GeneralizedTime::new(1991, 8, 25, 0, 0, 0)?)
 ///     .with_gender(Asn1PrintableString::new("M")?);
 /// assert!(data.place_of_birth().is_none());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PersonalData {
@@ -127,15 +129,20 @@ impl PersonalData {
 }
 
 impl DecodeContent for PersonalData {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let name_or_pseudonym = fields.get()?;
-        let name_distinguisher = fields.get_implicit_opt(NAME_DISTINGUISHER)?;
-        let date_of_birth = fields.get_implicit_opt(DATE_OF_BIRTH)?;
-        let place_of_birth = fields.get_explicit_opt(PLACE_OF_BIRTH)?;
-        let gender = fields.get_implicit_opt(GENDER)?;
-        let postal_address = fields.get_explicit_opt(POSTAL_ADDRESS)?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let name_or_pseudonym = fields.field(context)?;
+        let name_distinguisher = fields.field_implicit_opt(NAME_DISTINGUISHER, context)?;
+        let date_of_birth = fields.field_implicit_opt(DATE_OF_BIRTH, context)?;
+        let place_of_birth = fields.field_explicit_opt(PLACE_OF_BIRTH, context)?;
+        let gender = fields.field_implicit_opt(GENDER, context)?;
+        let postal_address = fields.field_explicit_opt(POSTAL_ADDRESS, context)?;
+        fields.finish()?;
         Ok(Self {
             name_or_pseudonym,
             name_distinguisher,
@@ -148,20 +155,16 @@ impl DecodeContent for PersonalData {
 }
 
 impl DecodeInner for PersonalData {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for PersonalData {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.name_or_pseudonym.encoded_len(rules)
             + self.name_distinguisher.as_ref().map_or(0, |value| {
                 Implicit::new(NAME_DISTINGUISHER, value).encoded_len(rules)
@@ -181,24 +184,28 @@ impl EncodeContent for PersonalData {
             })
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.name_or_pseudonym.encode(rules, out)?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.name_or_pseudonym.encode_to_writer(rules, out)?;
         if let Some(value) = &self.name_distinguisher {
-            at += Implicit::new(NAME_DISTINGUISHER, value).encode(rules, &mut out[at..])?;
+            Implicit::new(NAME_DISTINGUISHER, value).encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.date_of_birth {
-            at += Implicit::new(DATE_OF_BIRTH, value).encode(rules, &mut out[at..])?;
+            Implicit::new(DATE_OF_BIRTH, value).encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.place_of_birth {
-            at += Explicit::new(PLACE_OF_BIRTH, value).encode(rules, &mut out[at..])?;
+            Explicit::new(PLACE_OF_BIRTH, value).encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.gender {
-            at += Implicit::new(GENDER, value).encode(rules, &mut out[at..])?;
+            Implicit::new(GENDER, value).encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.postal_address {
-            at += Explicit::new(POSTAL_ADDRESS, value).encode(rules, &mut out[at..])?;
+            Explicit::new(POSTAL_ADDRESS, value).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -211,12 +218,16 @@ impl Tagged for PersonalData {
 impl EncodeTagged for PersonalData {}
 
 impl Encode for PersonalData {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 

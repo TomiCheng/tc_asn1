@@ -8,10 +8,12 @@
 //!
 //! Both bounds use UTC GeneralizedTime with seconds, including years before 2050.
 //! Whether the current time falls in the period is checked by the validator.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1GeneralizedTime, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Error, Asn1GeneralizedTime, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 /// Inclusive validity bounds; the end cannot precede the start.
@@ -24,7 +26,7 @@ use tc_asn1::{
 /// let end = Asn1GeneralizedTime::new(2027, 1, 1, 0, 0, 0)?;
 /// let period = AttCertValidityPeriod::new(start, end)?;
 /// assert_eq!(period.not_before_time(), &start);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct AttCertValidityPeriod {
@@ -37,9 +39,9 @@ impl AttCertValidityPeriod {
     pub fn new(
         not_before_time: Asn1GeneralizedTime,
         not_after_time: Asn1GeneralizedTime,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if not_before_time > not_after_time {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             not_before_time,
@@ -59,27 +61,30 @@ impl AttCertValidityPeriod {
 }
 
 impl DecodeInner for AttCertValidityPeriod {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let start = fields.get()?;
-        let end = fields.get()?;
-        fields.end()?;
-        Ok((element.total_len(), Self::new(start, end)?))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let start = fields.field(context)?;
+        let end = fields.field(context)?;
+        fields.finish()?;
+        Self::new(start, end)
     }
 }
 
 impl EncodeContent for AttCertValidityPeriod {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.not_before_time.encoded_len(rules) + self.not_after_time.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let at = self.not_before_time.encode(rules, out)?;
-        Ok(at + self.not_after_time.encode(rules, &mut out[at..])?)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.not_before_time.encode_to_writer(rules, out)?;
+        self.not_after_time.encode_to_writer(rules, out)
     }
 }
 
@@ -92,17 +97,24 @@ impl Tagged for AttCertValidityPeriod {
 impl EncodeTagged for AttCertValidityPeriod {}
 
 impl Encode for AttCertValidityPeriod {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{
         Asn1Error, Asn1GeneralizedTime, Decode, DecodingOptions, Encode, EncodingOptions,
     };
@@ -132,15 +144,15 @@ mod tests {
         let b = Asn1GeneralizedTime::new(2027, 1, 1, 0, 0, 0).unwrap();
         assert!(AttCertValidityPeriod::new(a, a).is_ok());
         assert_eq!(
-            AttCertValidityPeriod::new(b, a),
-            Err(Asn1Error::MalformedValue)
+            failure(AttCertValidityPeriod::new(b, a)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         assert_eq!(
-            AttCertValidityPeriod::decode_der(
+            failure(AttCertValidityPeriod::decode_der(
                 b"\x30\x22\x18\x0f20270101000000Z\x18\x0f20260101000000Z",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::MalformedValue),
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue)),
         );
     }
 
@@ -149,19 +161,22 @@ mod tests {
         for (wire, error) in [
             (
                 &b"\x30\x11\x18\x0f20260101000000Z"[..],
-                Asn1Error::Truncated,
+                Failure::Kind(ErrorKind::UnexpectedEof),
             ),
             (
                 &b"\x30\x0f\x17\x0d260101000000Z"[..],
-                Asn1Error::UnexpectedTag,
+                Failure::Asn1(Asn1Error::UnexpectedTag),
             ),
             (
                 &b"\x30\x24\x18\x0f20260101000000Z\x18\x0f20270101000000Z\x05\x00"[..],
-                Asn1Error::TrailingData,
+                Failure::Kind(ErrorKind::InvalidData),
             ),
         ] {
             assert_eq!(
-                AttCertValidityPeriod::decode_der(wire, &DecodingOptions::default()),
+                failure(AttCertValidityPeriod::decode_der(
+                    wire,
+                    &DecodingOptions::default()
+                )),
                 Err(error)
             );
         }

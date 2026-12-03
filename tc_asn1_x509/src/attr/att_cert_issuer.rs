@@ -9,10 +9,10 @@
 //! The v2 form is IMPLICIT. Both forms are retained; RFC 5755 requires
 //! the v2 form in conforming certificates, a policy for the validator.
 
-use alloc::boxed::Box;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
+    Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
     EncodeTagged, EncodingOptions,
 };
 
@@ -27,7 +27,7 @@ use crate::{attr::V2Form, name::GeneralNames};
 /// let names = GeneralNames::new(vec![GeneralName::DirectoryName("CN=AA".parse()?)])?;
 /// let issuer = AttCertIssuer::from(V2Form::new(Some(names), None, None)?);
 /// assert_eq!(issuer.encode_to_vec(&EncodingOptions::DER)?[0], 0xa0);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -69,34 +69,38 @@ impl AttCertIssuer {
 }
 
 impl DecodeInner for AttCertIssuer {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        let value = match element.tag() {
-            [0x30] => Self::V1Form(GeneralNames::decode_content(element.value(), context)?),
-            [0xa0] => Self::from(V2Form::decode_content(element.value(), context)?),
-            _ => return Err(Asn1Error::UnexpectedTag),
-        };
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        Ok(match crate::decoding::single_tag(reader) {
+            Some(0x30) => Self::V1Form(crate::decoding::decode_contents(reader, context)?),
+            Some(0xa0) => Self::from(crate::decoding::decode_contents::<_, V2Form>(
+                reader, context,
+            )?),
+            _ => return Err(Asn1Error::UnexpectedTag.into()),
+        })
     }
 }
 
 impl Decode for AttCertIssuer {}
 
 impl EncodeContent for AttCertIssuer {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::V1Form(value) => value.content_len(rules),
             Self::V2Form(value) => value.content_len(rules),
         }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::V1Form(value) => value.encode_content(rules, out),
-            Self::V2Form(value) => value.encode_content(rules, out),
+            Self::V1Form(value) => value.encode_content_to_writer(rules, out),
+            Self::V2Form(value) => value.encode_content_to_writer(rules, out),
         }
     }
 }
@@ -104,18 +108,22 @@ impl EncodeContent for AttCertIssuer {
 impl EncodeTagged for AttCertIssuer {}
 
 impl Encode for AttCertIssuer {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(self.tag(), rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(self.tag(), rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(self.tag(), rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -161,8 +169,8 @@ mod tests {
     fn issuer_choice_rejects_unknown_tags_and_an_explicit_v2_wrapper() {
         for wire in [&b"\xa1\x00"[..], &b"\xa0\x07\x30\x05\x30\x03\x82\x01a"[..]] {
             assert_eq!(
-                AttCertIssuer::decode_der(wire, &DecodingOptions::default()),
-                Err(Asn1Error::UnexpectedTag)
+                failure(AttCertIssuer::decode_der(wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::UnexpectedTag))
             );
         }
     }
@@ -178,8 +186,8 @@ mod tests {
             b"\xa0\x05\x30\x03\x82\x01a"
         );
         assert_eq!(
-            AttCertIssuer::decode_der(wire, &DecodingOptions::default()),
-            Err(Asn1Error::NotDer)
+            failure(AttCertIssuer::decode_der(wire, &DecodingOptions::default())),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         );
     }
 }

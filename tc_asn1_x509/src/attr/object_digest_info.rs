@@ -12,11 +12,13 @@
 //! The object type OID is present exactly for `otherObjectTypes`. Digest
 //! algorithms and lengths are not interpreted. RFC 5755 profile restrictions,
 //! including its exclusion of other object types, belong to the validator.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Enumerated, Asn1Error, Asn1Oid, Asn1Ref, Children, Decode, DecodeContent,
-    DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
-    tag,
+    Asn1BitString, Asn1Enumerated, Asn1Error, Asn1Length, Asn1Oid, Asn1Reader, Asn1Writer, Decode,
+    DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
+    EncodingOptions, Tagged, tag,
 };
 
 use crate::alg::AlgorithmIdentifier;
@@ -39,12 +41,12 @@ impl DigestedObjectType {
     }
 
     /// Rejects unassigned enumeration values with `MalformedValue`.
-    pub fn from_number(number: u8) -> Result<Self, Asn1Error> {
+    pub fn from_number(number: u8) -> io::Result<Self> {
         match number {
             0 => Ok(Self::PublicKey),
             1 => Ok(Self::PublicKeyCert),
             2 => Ok(Self::OtherObjectTypes),
-            _ => Err(Asn1Error::MalformedValue),
+            _ => Err(Asn1Error::MalformedValue.into()),
         }
     }
 }
@@ -61,7 +63,7 @@ impl DigestedObjectType {
 ///     Asn1BitString::from_bytes(&[0x11; 32]),
 /// )?;
 /// assert!(info.other_object_type_id().is_none());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ObjectDigestInfo {
@@ -79,11 +81,11 @@ impl ObjectDigestInfo {
         other_object_type_id: Option<Asn1Oid>,
         digest_algorithm: AlgorithmIdentifier,
         object_digest: Asn1BitString,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if (digested_object_type == DigestedObjectType::OtherObjectTypes)
             != other_object_type_id.is_some()
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             digested_object_type,
@@ -115,36 +117,37 @@ impl ObjectDigestInfo {
 }
 
 impl DecodeContent for ObjectDigestInfo {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let number = u64::try_from(&fields.get::<Asn1Enumerated>()?)
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let number = u64::try_from(&fields.field::<Asn1Enumerated>(context)?)
             .map_err(|_| Asn1Error::MalformedValue)?;
         let kind = DigestedObjectType::from_number(
             u8::try_from(number).map_err(|_| Asn1Error::MalformedValue)?,
         )?;
-        let oid = fields.get_opt()?;
-        let algorithm = fields.get()?;
-        let digest = fields.get()?;
-        fields.end()?;
+        let oid = fields.field_opt(context)?;
+        let algorithm = fields.field(context)?;
+        let digest = fields.field(context)?;
+        fields.finish()?;
         Self::new(kind, oid, algorithm, digest)
     }
 }
 
 impl DecodeInner for ObjectDigestInfo {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for ObjectDigestInfo {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         3 + self
             .other_object_type_id
             .as_ref()
@@ -153,18 +156,20 @@ impl EncodeContent for ObjectDigestInfo {
             + self.object_digest.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         // Values 0..=2 use the same primitive, one-octet ENUMERATED under all rules.
-        out.get_mut(..3)
-            .ok_or(Asn1Error::BufferTooSmall)?
-            .copy_from_slice(&[0x0a, 1, self.digested_object_type.number()]);
-        let mut at = 3;
+        out.primitive(&[0x0a], Asn1Length::Definite(1))?;
+        out.value(&[self.digested_object_type.number()])?;
         if let Some(value) = &self.other_object_type_id {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
-        at += self.digest_algorithm.encode(rules, &mut out[at..])?;
-        at += self.object_digest.encode(rules, &mut out[at..])?;
-        Ok(at)
+        self.digest_algorithm.encode_to_writer(rules, out)?;
+        self.object_digest.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
@@ -177,17 +182,24 @@ impl Tagged for ObjectDigestInfo {
 impl EncodeTagged for ObjectDigestInfo {}
 
 impl Encode for ObjectDigestInfo {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, contents, failure};
     use tc_asn1::{
         Asn1BitString, Asn1Error, Decode, DecodingOptions, Encode, EncodeContent, EncodingOptions,
     };
@@ -196,7 +208,7 @@ mod tests {
     use crate::alg::AlgorithmIdentifier;
 
     #[test]
-    fn the_digest_kind_uses_one_content_octet_under_every_rule_and_checks_short_buffers() {
+    fn the_digest_kind_uses_one_content_octet_under_every_rule() {
         let value = ObjectDigestInfo::new(
             DigestedObjectType::PublicKeyCert,
             None,
@@ -209,16 +221,9 @@ mod tests {
             EncodingOptions::CER,
             EncodingOptions::DER,
         ] {
-            let mut content = [0u8; 64];
-            let used = value.encode_content(&rules, &mut content).unwrap();
+            let content = contents(&value, &[0xA0], &rules);
             assert_eq!(&content[..3], &[0x0a, 1, 1]);
-            assert_eq!(used, value.content_len(&rules));
-            for size in 0..3 {
-                assert_eq!(
-                    value.encode_content(&rules, &mut content[..size]),
-                    Err(Asn1Error::BufferTooSmall)
-                );
-            }
+            assert_eq!(content.len() as u64, value.content_len(&rules));
         }
     }
 
@@ -268,43 +273,52 @@ mod tests {
             (DigestedObjectType::OtherObjectTypes, None),
         ] {
             assert_eq!(
-                ObjectDigestInfo::new(
+                failure(ObjectDigestInfo::new(
                     kind,
                     oid,
                     AlgorithmIdentifier::new("1.2.3".parse().unwrap()),
                     Asn1BitString::from_bytes(&[])
-                ),
-                Err(Asn1Error::MalformedValue)
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
         assert_eq!(
-            ObjectDigestInfo::decode_der(
+            failure(ObjectDigestInfo::decode_der(
                 b"\x30\x0d\x0a\x01\x02\x30\x04\x06\x02\x2a\x03\x03\x02\x00\xaa",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::MalformedValue),
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue)),
         );
     }
 
     #[test]
     fn digest_kinds_are_not_narrowed_and_extra_digest_fields_are_rejected() {
         assert_eq!(
-            ObjectDigestInfo::decode_der(b"\x30\x04\x0a\x02\x01\x00", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue),
+            failure(ObjectDigestInfo::decode_der(
+                b"\x30\x04\x0a\x02\x01\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue)),
         );
         let extra = [
             0x30, 15, 0x0a, 1, 0, 0x30, 4, 6, 2, 0x2a, 3, 3, 2, 0, 0xaa, 5, 0,
         ];
         assert_eq!(
-            ObjectDigestInfo::decode_der(&extra, &DecodingOptions::default()),
-            Err(Asn1Error::TrailingData)
+            failure(ObjectDigestInfo::decode_der(
+                &extra,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         );
         let misplaced_oid = [
             0x30, 17, 0x0a, 1, 0, 6, 2, 0x2a, 3, 0x30, 4, 6, 2, 0x2a, 3, 3, 2, 0, 0xaa,
         ];
         assert_eq!(
-            ObjectDigestInfo::decode_der(&misplaced_oid, &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(ObjectDigestInfo::decode_der(
+                &misplaced_oid,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 
@@ -313,17 +327,26 @@ mod tests {
         for number in [3, 0xff] {
             let wire = [0x30, 3, 0x0a, 1, number];
             assert_eq!(
-                ObjectDigestInfo::decode_der(&wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(ObjectDigestInfo::decode_der(
+                    &wire,
+                    &DecodingOptions::default()
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
         assert_eq!(
-            ObjectDigestInfo::decode_der(b"\x30\x03\x0a\x01\x00", &DecodingOptions::default()),
-            Err(Asn1Error::Truncated)
+            failure(ObjectDigestInfo::decode_der(
+                b"\x30\x03\x0a\x01\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         );
         assert_eq!(
-            ObjectDigestInfo::decode_der(b"\x30\x03\x02\x01\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(ObjectDigestInfo::decode_der(
+                b"\x30\x03\x02\x01\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 }

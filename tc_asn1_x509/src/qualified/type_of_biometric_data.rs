@@ -11,10 +11,11 @@
 //! ```
 //!
 //! A predefined type outside the two values is `MalformedValue`.
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1Oid, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Error, Asn1Integer, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext,
+    Encode, EncodingOptions,
 };
 
 const PICTURE: u8 = 0;
@@ -28,7 +29,7 @@ const HANDWRITTEN_SIGNATURE: u8 = 1;
 ///
 /// let picture = TypeOfBiometricData::Picture;
 /// assert_eq!(picture.encode_to_vec(&EncodingOptions::DER)?, b"\x02\x01\x00");
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -41,67 +42,61 @@ pub enum TypeOfBiometricData {
     Oid(Asn1Oid),
 }
 
-impl TypeOfBiometricData {
-    /// Runs `f` on the alternative as written: an INTEGER for the predefined types.
-    fn with_alternative<R>(&self, f: impl FnOnce(&dyn Encode) -> R) -> R {
-        match self {
-            Self::Picture => f(&Asn1Integer::from(PICTURE)),
-            Self::HandwrittenSignature => f(&Asn1Integer::from(HANDWRITTEN_SIGNATURE)),
-            Self::Oid(oid) => f(oid),
-        }
-    }
-}
-
 impl DecodeInner for TypeOfBiometricData {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let tag = Asn1Ref::parse(buff, context)?.tag();
-        if tag == Asn1Integer::TAG {
-            let (used, value) = Asn1Integer::decode_inner(buff, context)?;
-            let value = match u8::try_from(&value) {
+    ) -> io::Result<Self> {
+        let header = reader.header();
+        if header.starts_with(Asn1Integer::TAG) {
+            let value = Asn1Integer::decode_inner_from_reader(reader, context)?;
+            Ok(match u8::try_from(&value) {
                 Ok(PICTURE) => Self::Picture,
                 Ok(HANDWRITTEN_SIGNATURE) => Self::HandwrittenSignature,
-                _ => return Err(Asn1Error::MalformedValue),
-            };
-            Ok((used, value))
-        } else if tag == Asn1Oid::TAG {
-            let (used, value) = Asn1Oid::decode_inner(buff, context)?;
-            Ok((used, Self::Oid(value)))
+                _ => return Err(Asn1Error::MalformedValue.into()),
+            })
+        } else if header.starts_with(Asn1Oid::TAG) {
+            Ok(Self::Oid(Asn1Oid::decode_inner_from_reader(
+                reader, context,
+            )?))
         } else {
-            Err(Asn1Error::UnexpectedTag)
+            Err(Asn1Error::UnexpectedTag.into())
         }
     }
 }
 
 impl Decode for TypeOfBiometricData {}
 
-impl EncodeContent for TypeOfBiometricData {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.with_alternative(|value| value.content_len(rules))
-    }
-
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.with_alternative(|value| value.encode_content(rules, out))
-    }
-}
-
-impl EncodeTagged for TypeOfBiometricData {}
-
-// Each alternative writes its own tag.
+// Each alternative writes its own tag: an INTEGER for the predefined types.
 impl Encode for TypeOfBiometricData {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.with_alternative(|value| value.encoded_len(rules))
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
+        match self {
+            Self::Picture => Asn1Integer::from(PICTURE).encoded_len(rules),
+            Self::HandwrittenSignature => {
+                Asn1Integer::from(HANDWRITTEN_SIGNATURE).encoded_len(rules)
+            }
+            Self::Oid(oid) => oid.encoded_len(rules),
+        }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.with_alternative(|value| value.encode(rules, out))
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        match self {
+            Self::Picture => Asn1Integer::from(PICTURE).encode_to_writer(rules, out),
+            Self::HandwrittenSignature => {
+                Asn1Integer::from(HANDWRITTEN_SIGNATURE).encode_to_writer(rules, out)
+            }
+            Self::Oid(oid) => oid.encode_to_writer(rules, out),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::TypeOfBiometricData;
@@ -132,13 +127,13 @@ mod tests {
     fn other_predefined_values_and_other_types_are_rejected() {
         for wire in [&b"\x02\x01\x02"[..], b"\x02\x01\xff", b"\x02\x02\x01\x00"] {
             assert_eq!(
-                TypeOfBiometricData::decode_der(wire, &options()),
-                Err(Asn1Error::MalformedValue)
+                failure(TypeOfBiometricData::decode_der(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
         assert_eq!(
-            TypeOfBiometricData::decode_der(b"\x0a\x01\x00", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(TypeOfBiometricData::decode_der(b"\x0a\x01\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 }

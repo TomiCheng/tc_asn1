@@ -12,12 +12,12 @@
 //!     bmpString     BMPString     (SIZE (1..200)),
 //!     utf8String    UTF8String    (SIZE (1..200)) }
 //! ```
-
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1BmpString, Asn1Error, Asn1Ia5String, Asn1Ref, Asn1Utf8String, Asn1VisibleString, Decode,
-    DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
+    Asn1BmpString, Asn1Error, Asn1Ia5String, Asn1Reader, Asn1Utf8String, Asn1VisibleString,
+    Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
     EncodingOptions,
 };
 
@@ -36,7 +36,7 @@ use tc_asn1::{
 /// assert_eq!(text.as_str(), "Policy notice");
 /// let der = text.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(DisplayText::decode_der(&der, &DecodingOptions::default())?.1, text);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 #[non_exhaustive]
@@ -54,9 +54,9 @@ pub enum DisplayText {
 impl DisplayText {
     /// Creates UTF8String text. Empty text returns `MalformedValue`.
     /// Text longer than 200 characters is accepted.
-    pub fn new(text: &str) -> Result<Self, Asn1Error> {
+    pub fn new(text: &str) -> io::Result<Self> {
         if text.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self::Utf8String(Asn1Utf8String::new(text)))
     }
@@ -103,37 +103,35 @@ impl fmt::Display for DisplayText {
 }
 
 impl DecodeInner for DisplayText {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        let text = match element.tag() {
-            t if t == Asn1Ia5String::TAG => {
-                Self::Ia5String(Asn1Ia5String::decode_content(element.value(), context)?)
-            }
-            t if t == Asn1VisibleString::TAG => {
-                Self::VisibleString(Asn1VisibleString::decode_content(element.value(), context)?)
-            }
-            t if t == Asn1BmpString::TAG => {
-                Self::BmpString(Asn1BmpString::decode_content(element.value(), context)?)
-            }
-            t if t == Asn1Utf8String::TAG => {
-                Self::Utf8String(Asn1Utf8String::decode_content(element.value(), context)?)
-            }
-            _ => return Err(Asn1Error::UnexpectedTag),
+    ) -> io::Result<Self> {
+        let header = reader.header();
+        let text = if header.starts_with(Asn1Ia5String::TAG) {
+            Self::Ia5String(Asn1Ia5String::decode_inner_from_reader(reader, context)?)
+        } else if header.starts_with(Asn1VisibleString::TAG) {
+            Self::VisibleString(Asn1VisibleString::decode_inner_from_reader(
+                reader, context,
+            )?)
+        } else if header.starts_with(Asn1BmpString::TAG) {
+            Self::BmpString(Asn1BmpString::decode_inner_from_reader(reader, context)?)
+        } else if header.starts_with(Asn1Utf8String::TAG) {
+            Self::Utf8String(Asn1Utf8String::decode_inner_from_reader(reader, context)?)
+        } else {
+            return Err(Asn1Error::UnexpectedTag.into());
         };
         if text.as_str().is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
-        Ok((element.total_len(), text))
+        Ok(text)
     }
 }
 
 impl Decode for DisplayText {}
 
 impl EncodeContent for DisplayText {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::Ia5String(s) => s.content_len(rules),
             Self::VisibleString(s) => s.content_len(rules),
@@ -142,15 +140,19 @@ impl EncodeContent for DisplayText {
         }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if self.as_str().is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         match self {
-            Self::Ia5String(s) => s.encode_content(rules, out),
-            Self::VisibleString(s) => s.encode_content(rules, out),
-            Self::BmpString(s) => s.encode_content(rules, out),
-            Self::Utf8String(s) => s.encode_content(rules, out),
+            Self::Ia5String(s) => s.encode_content_to_writer(rules, out),
+            Self::VisibleString(s) => s.encode_content_to_writer(rules, out),
+            Self::BmpString(s) => s.encode_content_to_writer(rules, out),
+            Self::Utf8String(s) => s.encode_content_to_writer(rules, out),
         }
     }
 }
@@ -158,7 +160,7 @@ impl EncodeContent for DisplayText {
 impl EncodeTagged for DisplayText {}
 
 impl Encode for DisplayText {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::Ia5String(s) => s.encoded_len(rules),
             Self::VisibleString(s) => s.encoded_len(rules),
@@ -167,22 +169,26 @@ impl Encode for DisplayText {
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if self.as_str().is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         match self {
-            Self::Ia5String(s) => s.encode(rules, out),
-            Self::VisibleString(s) => s.encode(rules, out),
-            Self::BmpString(s) => s.encode(rules, out),
-            Self::Utf8String(s) => s.encode(rules, out),
+            Self::Ia5String(s) => s.encode_to_writer(rules, out),
+            Self::VisibleString(s) => s.encode_to_writer(rules, out),
+            Self::BmpString(s) => s.encode_to_writer(rules, out),
+            Self::Utf8String(s) => s.encode_to_writer(rules, out),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1BmpString, Asn1Error, Asn1Ia5String, Asn1Utf8String, Asn1VisibleString, Decode,
@@ -240,13 +246,13 @@ mod tests {
     #[test]
     fn empty_text_is_rejected_by_new_decode_and_encode() {
         assert!(matches!(
-            DisplayText::new(""),
-            Err(Asn1Error::MalformedValue)
+            failure(DisplayText::new("")),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         for tag in [0x16, 0x1a, 0x1e, 0x0c] {
             assert!(matches!(
-                DisplayText::decode(&[tag, 0], &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(DisplayText::decode(&[tag, 0], &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
         for text in [
@@ -256,8 +262,8 @@ mod tests {
             DisplayText::from(Asn1Utf8String::new("")),
         ] {
             assert!(matches!(
-                text.encode_to_vec(&EncodingOptions::DER),
-                Err(Asn1Error::MalformedValue)
+                failure(text.encode_to_vec(&EncodingOptions::DER)),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
     }
@@ -266,8 +272,8 @@ mod tests {
     fn unsupported_tags_and_invalid_character_encodings_are_rejected() {
         for tag in [0x13, 0x14, 0x1c] {
             assert!(matches!(
-                DisplayText::decode(&[tag, 0], &DecodingOptions::default()),
-                Err(Asn1Error::UnexpectedTag)
+                failure(DisplayText::decode(&[tag, 0], &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::UnexpectedTag))
             ));
         }
         for wire in [

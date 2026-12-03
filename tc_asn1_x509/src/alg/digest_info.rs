@@ -12,9 +12,11 @@
 //! hard-code: for SHA-256 it is
 //! `30 31 30 0D 06 09 60 86 48 01 65 03 04 02 01 05 00 04 20` followed by
 //! the 32 digest octets.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1OctetString, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode,
+    Asn1OctetString, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
     EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
@@ -49,22 +51,18 @@ impl DigestInfo {
 }
 
 impl DecodeInner for DigestInfo {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let mut children = element.children(context)?;
-        let digest_algorithm: AlgorithmIdentifier = children.get()?;
-        let digest: Asn1OctetString = children.get()?;
-        children.end()?;
-        Ok((
-            element.total_len(),
-            Self {
-                digest_algorithm,
-                digest,
-            },
-        ))
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context)?;
+        let digest_algorithm: AlgorithmIdentifier = children.field(context)?;
+        let digest: Asn1OctetString = children.field(context)?;
+        children.finish()?;
+        Ok(Self {
+            digest_algorithm,
+            digest,
+        })
     }
 }
 
@@ -75,32 +73,42 @@ impl Tagged for DigestInfo {
 }
 
 impl EncodeContent for DigestInfo {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.digest_algorithm.encoded_len(rules) + self.digest.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.digest_algorithm.encode(rules, out)?;
-        at += self.digest.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.digest_algorithm.encode_to_writer(rules, out)?;
+        self.digest.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for DigestInfo {}
 
 impl Encode for DigestInfo {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{string::ToString, vec, vec::Vec};
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -160,8 +168,8 @@ mod tests {
         ber.extend_from_slice(&[0x00, 0x00]);
         assert!(DigestInfo::decode(&ber, &DecodingOptions::default()).is_ok());
         assert!(matches!(
-            DigestInfo::decode_der(&ber, &DecodingOptions::default()),
-            Err(Asn1Error::NotDer)
+            failure(DigestInfo::decode_der(&ber, &DecodingOptions::default())),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
     }
 
@@ -172,15 +180,15 @@ mod tests {
             0x01, 0x05, 0x00,
         ];
         assert!(matches!(
-            DigestInfo::decode(&alg_only, &DecodingOptions::default()),
-            Err(Asn1Error::Truncated)
+            failure(DigestInfo::decode(&alg_only, &DecodingOptions::default())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
         let mut extra = sha256_info(&[0x33; 32]).encode_to_vec(&der()).unwrap();
         extra[1] += 2;
         extra.extend_from_slice(&[0x05, 0x00]);
         assert!(matches!(
-            DigestInfo::decode(&extra, &DecodingOptions::default()),
-            Err(Asn1Error::TrailingData)
+            failure(DigestInfo::decode(&extra, &DecodingOptions::default())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 
@@ -192,8 +200,11 @@ mod tests {
             0x01, 0x05, 0x00, 0x24, 0x04, 0x04, 0x02, 0xAA, 0xBB,
         ];
         assert!(matches!(
-            DigestInfo::decode(&constructed, &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(DigestInfo::decode(
+                &constructed,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

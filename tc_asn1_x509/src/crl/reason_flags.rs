@@ -18,13 +18,13 @@
 //! Encoding uses the shortest named-bit BIT STRING; decoding accepts trailing
 //! zero bits under BER and rejects them under DER. IMPLICIT fields can be read
 //! through [`DecodeContent`], using the surrounding field's tag.
-
-use core::fmt;
-use core::ops::{BitOr, BitOrAssign};
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::ops::{BitOr, BitOrAssign};
 
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1BitString, Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 /// A non-empty set of revocation reasons. Combine flags with `|` or `|=`.
@@ -45,7 +45,7 @@ use tc_asn1::{
 /// let der = reasons.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = ReasonFlags::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back, reasons);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct ReasonFlags {
@@ -91,9 +91,9 @@ impl ReasonFlags {
     ///
     /// Returns [`Asn1Error::MalformedValue`] if the mask is zero or contains
     /// any bit outside the nine defined flags.
-    pub fn from_bits(bits: u32) -> Result<Self, Asn1Error> {
+    pub fn from_bits(bits: u32) -> io::Result<Self> {
         if bits == 0 || bits & !Self::DEFINED != 0 {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self { bits })
     }
@@ -114,20 +114,17 @@ impl ReasonFlags {
         Asn1BitString::from_bits(&self.bits.to_be_bytes(), bit_len)
     }
 
-    fn from_bit_string(
-        bit_string: Asn1BitString,
-        context: &DecodingContext,
-    ) -> Result<Self, Asn1Error> {
+    fn from_bit_string(bit_string: Asn1BitString, context: &DecodingContext) -> io::Result<Self> {
         let bytes = bit_string.as_bytes();
         let (head, rest) = bytes.split_at(bytes.len().min(4));
         if rest.iter().any(|byte| *byte != 0) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         let mut octets = [0; 4];
         octets[..head.len()].copy_from_slice(head);
         let flags = Self::from_bits(u32::from_be_bytes(octets))?;
         if context.is_der() && bit_string.bit_len() != flags.bit_string().bit_len() {
-            return Err(Asn1Error::NotDer);
+            return Err(Asn1Error::NotDer.into());
         }
         Ok(flags)
     }
@@ -167,11 +164,19 @@ impl fmt::Display for ReasonFlags {
 }
 
 impl DecodeContent for ReasonFlags {
+    const CONSTRUCTED: bool = false;
+
     /// Reads BIT STRING contents: an unused-bit count followed by the data octets.
     /// Use this for IMPLICIT fields after consuming their tag and length.
     /// The same value and DER checks apply as for a complete BIT STRING.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        Self::from_bit_string(Asn1BitString::decode_content(value, context)?, context)
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::from_bit_string(
+            Asn1BitString::decode_content_from_reader(reader, context)?,
+            context,
+        )
     }
 }
 
@@ -179,12 +184,12 @@ impl DecodeInner for ReasonFlags {
     /// Reads a primitive BIT STRING containing at least one defined flag.
     /// Empty sets and set bits beyond bit 8 return [`Asn1Error::MalformedValue`].
     /// Under DER, trailing zero bits return [`Asn1Error::NotDer`].
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, bit_string) = Asn1BitString::decode_inner(buff, context)?;
-        Ok((used, Self::from_bit_string(bit_string, context)?))
+    ) -> io::Result<Self> {
+        let bit_string = Asn1BitString::decode_inner_from_reader(reader, context)?;
+        Self::from_bit_string(bit_string, context)
     }
 }
 
@@ -196,30 +201,38 @@ impl Tagged for ReasonFlags {
 
 impl EncodeContent for ReasonFlags {
     /// Returns the content length of the shortest named-bit encoding.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.bit_string().content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.bit_string().encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.bit_string().encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for ReasonFlags {}
 
 impl Encode for ReasonFlags {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1Error, Asn1Ref, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions,
@@ -286,8 +299,8 @@ mod tests {
                 ReasonFlags::KEY_COMPROMISE | ReasonFlags::CA_COMPROMISE
             );
             assert!(matches!(
-                ReasonFlags::decode_der(wire, &options()),
-                Err(Asn1Error::NotDer)
+                failure(ReasonFlags::decode_der(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::NotDer))
             ));
         }
     }
@@ -301,17 +314,17 @@ mod tests {
             b"\x03\x04\x00\x60\x00\x01",
         ] {
             assert!(matches!(
-                ReasonFlags::decode(wire, &options()),
-                Err(Asn1Error::MalformedValue)
+                failure(ReasonFlags::decode(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
         assert!(matches!(
-            ReasonFlags::from_bits(0),
-            Err(Asn1Error::MalformedValue)
+            failure(ReasonFlags::from_bits(0)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            ReasonFlags::from_bits(1 << 6),
-            Err(Asn1Error::MalformedValue)
+            failure(ReasonFlags::from_bits(1 << 6)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 

@@ -11,13 +11,12 @@
 //! OID. The list is never empty. RFC 5280 requires both extensions to be
 //! non-critical; that property belongs to the surrounding `Extension` and is
 //! left to the certificate profile validator.
-
-use alloc::vec::Vec;
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::ext::AccessDescription;
@@ -28,7 +27,7 @@ use crate::ext::AccessDescription;
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x509::{
 ///     ext::{AccessDescription, AccessMethod, InformationAccess},
 ///     name::GeneralName,
@@ -43,7 +42,7 @@ use crate::ext::AccessDescription;
 /// let der = access.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = InformationAccess::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back, access);
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct InformationAccess {
@@ -52,9 +51,9 @@ pub struct InformationAccess {
 
 impl InformationAccess {
     /// An empty list violates `SIZE (1..MAX)` and is `MalformedValue`.
-    pub fn new(descriptions: Vec<AccessDescription>) -> Result<Self, Asn1Error> {
+    pub fn new(descriptions: Vec<AccessDescription>) -> io::Result<Self> {
         if descriptions.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             descriptions: Asn1SequenceOf::new(descriptions),
@@ -81,21 +80,25 @@ impl fmt::Display for InformationAccess {
 }
 
 impl DecodeContent for InformationAccess {
+    const CONSTRUCTED: bool = true;
+
     /// The descriptions back to back; none is `MalformedValue`.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let descriptions = Asn1SequenceOf::<AccessDescription>::decode_content(value, context)?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let descriptions =
+            Asn1SequenceOf::<AccessDescription>::decode_content_from_reader(reader, context)?;
         Self::new(descriptions.into_elements())
     }
 }
 
 impl DecodeInner for InformationAccess {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
@@ -106,31 +109,38 @@ impl Tagged for InformationAccess {
 }
 
 impl EncodeContent for InformationAccess {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.descriptions.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.descriptions.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.descriptions.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for InformationAccess {}
 
 impl Encode for InformationAccess {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -175,30 +185,30 @@ mod tests {
     #[test]
     fn an_empty_list_is_rejected_when_built_or_decoded() {
         assert!(matches!(
-            InformationAccess::new(Vec::new()),
-            Err(Asn1Error::MalformedValue)
+            failure(InformationAccess::new(Vec::new())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            InformationAccess::decode(b"\x30\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(InformationAccess::decode(b"\x30\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
     #[test]
     fn a_bare_access_method_or_a_set_is_rejected() {
         assert!(matches!(
-            InformationAccess::decode(
+            failure(InformationAccess::decode(
                 b"\x30\x0a\x06\x08\x2b\x06\x01\x05\x05\x07\x30\x01",
                 &options()
-            ),
-            Err(Asn1Error::UnexpectedTag)
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            InformationAccess::decode(
+            failure(InformationAccess::decode(
                 b"\x31\x1b\x30\x19\x06\x08\x2b\x06\x01\x05\x05\x07\x30\x01\x86\x0dhttp://ocsp.x",
                 &options()
-            ),
-            Err(Asn1Error::UnexpectedTag)
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

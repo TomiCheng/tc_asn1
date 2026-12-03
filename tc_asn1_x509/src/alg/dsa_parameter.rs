@@ -9,9 +9,11 @@
 //!
 //! The parameters of an `id-dsa` subjectPublicKeyInfo algorithm. Whether the
 //! values form a valid DSA group belongs to the key validator.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1Ref, Children, Decode, DecodeContent, DecodeInner, DecodingContext,
+    Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext,
     Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
@@ -28,7 +30,7 @@ use tc_asn1::{
 ///     parameters.encode_to_vec(&EncodingOptions::DER)?,
 ///     b"\x30\x09\x02\x01\x17\x02\x01\x0b\x02\x01\x04"
 /// );
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct DsaParameter {
@@ -60,39 +62,44 @@ impl DsaParameter {
 }
 
 impl DecodeContent for DsaParameter {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let p = fields.get()?;
-        let q = fields.get()?;
-        let g = fields.get()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let p = fields.field(context)?;
+        let q = fields.field(context)?;
+        let g = fields.field(context)?;
+        fields.finish()?;
         Ok(Self::new(p, q, g))
     }
 }
 
 impl DecodeInner for DsaParameter {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for DsaParameter {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.p.encoded_len(rules) + self.q.encoded_len(rules) + self.g.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.p.encode(rules, out)?;
-        at += self.q.encode(rules, &mut out[at..])?;
-        at += self.g.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.p.encode_to_writer(rules, out)?;
+        self.q.encode_to_writer(rules, out)?;
+        self.g.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
@@ -105,17 +112,22 @@ impl Tagged for DsaParameter {
 impl EncodeTagged for DsaParameter {}
 
 impl Encode for DsaParameter {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::DsaParameter;
@@ -143,8 +155,8 @@ mod tests {
             .is_err()
         );
         assert!(matches!(
-            DsaParameter::decode_der(b"\x31\x00", &options),
-            Err(Asn1Error::UnexpectedTag)
+            failure(DsaParameter::decode_der(b"\x31\x00", &options)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

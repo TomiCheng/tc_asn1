@@ -9,10 +9,10 @@
 //! Neither list has a size constraint, so empty lists are kept. Whether a
 //! verifier is among the targets belongs to the validator.
 
-use alloc::vec::Vec;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
+    Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext,
     Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
@@ -25,7 +25,7 @@ use crate::attr::Target;
 ///
 /// let targets = Targets::new(vec![Target::Name(GeneralName::dns_name("a.example")?)]);
 /// assert_eq!(targets.targets().len(), 1);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Targets {
@@ -47,22 +47,23 @@ impl Targets {
 }
 
 impl DecodeContent for Targets {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let targets = Asn1SequenceOf::<Target>::decode_content(value, context)?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let targets = Asn1SequenceOf::<Target>::decode_content_from_reader(reader, context)?;
         Ok(Self::new(targets.into_elements()))
     }
 }
 
 impl DecodeInner for Targets {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
@@ -73,24 +74,32 @@ impl Tagged for Targets {
 }
 
 impl EncodeContent for Targets {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.targets.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.targets.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.targets.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for Targets {}
 
 impl Encode for Targets {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
@@ -102,7 +111,7 @@ impl Encode for Targets {
 /// let name = Target::Group(GeneralName::dns_name("servers.example")?);
 /// let information = TargetInformation::new(vec![Targets::new(vec![name])]);
 /// assert_eq!(information.targets()[0].targets().len(), 1);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct TargetInformation {
@@ -124,22 +133,23 @@ impl TargetInformation {
 }
 
 impl DecodeContent for TargetInformation {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let targets = Asn1SequenceOf::<Targets>::decode_content(value, context)?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let targets = Asn1SequenceOf::<Targets>::decode_content_from_reader(reader, context)?;
         Ok(Self::new(targets.into_elements()))
     }
 }
 
 impl DecodeInner for TargetInformation {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
@@ -150,30 +160,37 @@ impl Tagged for TargetInformation {
 }
 
 impl EncodeContent for TargetInformation {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.targets.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.targets.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.targets.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for TargetInformation {}
 
 impl Encode for TargetInformation {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
 
     use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 

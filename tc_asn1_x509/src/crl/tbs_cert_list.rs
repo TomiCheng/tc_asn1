@@ -16,11 +16,12 @@
 //! extension semantics belong to the validator. In particular, `nextUpdate`
 //! remains optional as in ASN.1, although the RFC profile requires it.
 
-use alloc::vec::Vec;
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1Ref, Asn1SequenceOf, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Explicit, Tagged, tag,
+    Asn1Error, Asn1Integer, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Explicit, Tagged, tag,
 };
 use tc_asn1_x500::Name;
 
@@ -43,7 +44,7 @@ use crate::{
 /// )?.with_next_update(Time::new(2026, 1, 8, 0, 0, 0)?);
 /// let signed_bytes = tbs.encode_to_vec(&EncodingOptions::DER)?;
 /// assert!(!signed_bytes.is_empty());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct TbsCertList {
@@ -63,9 +64,9 @@ impl TbsCertList {
         signature: AlgorithmIdentifier,
         issuer: Name,
         this_update: Time,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if version == Version::V3 {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             version,
@@ -89,18 +90,18 @@ impl TbsCertList {
     pub fn with_revoked_certificates(
         mut self,
         entries: Vec<RevokedCertificate>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if self.version != Version::V2 && entries.iter().any(|entry| entry.extensions().is_some()) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         self.revoked_certificates = Asn1SequenceOf::new(entries);
         Ok(self)
     }
 
     /// Attaches CRL extensions; v1 yields `MalformedValue`.
-    pub fn with_extensions(mut self, extensions: Extensions) -> Result<Self, Asn1Error> {
+    pub fn with_extensions(mut self, extensions: Extensions) -> io::Result<Self> {
         if self.version != Version::V2 {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         self.extensions = Some(extensions);
         Ok(self)
@@ -143,49 +144,48 @@ impl TbsCertList {
 }
 
 impl DecodeInner for TbsCertList {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let version = match fields.get_opt::<Asn1Integer>()? {
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let version = match fields.field_opt::<Asn1Integer>(context)? {
             None => Version::V1,
             Some(value) if value == Asn1Integer::from(1) => Version::V2,
-            Some(_) => return Err(Asn1Error::MalformedValue),
+            Some(_) => return Err(Asn1Error::MalformedValue.into()),
         };
-        let signature = fields.get()?;
-        let issuer = fields.get()?;
-        let this_update = fields.get()?;
-        let next_update = match fields.peek() {
-            Some(Ok(value))
-                if value.tag() == tag::UTC_TIME || value.tag() == tag::GENERALIZED_TIME =>
-            {
-                Some(fields.get()?)
-            }
-            Some(Err(error)) => return Err(error),
-            _ => None,
+        let signature = fields.field(context)?;
+        let issuer = fields.field(context)?;
+        let this_update = fields.field(context)?;
+        let is_time = matches!(
+            fields.peek_tag()?,
+            Some(tag) if tag == tag::UTC_TIME || tag == tag::GENERALIZED_TIME
+        );
+        let next_update = if is_time {
+            Some(fields.field(context)?)
+        } else {
+            None
         };
-        let entries = fields.get_opt::<Asn1SequenceOf<RevokedCertificate>>()?;
-        let extensions = fields.get_explicit_opt::<Extensions>([0xa0])?;
-        fields.end()?;
+        let entries = fields.field_opt::<Asn1SequenceOf<RevokedCertificate>>(context)?;
+        let extensions = fields.field_explicit_opt::<Extensions>([0xa0], context)?;
+        fields.finish()?;
         let mut value = Self::new(version, signature, issuer, this_update)?;
         value.next_update = next_update;
         if let Some(entries) = entries {
             if entries.elements().is_empty() {
-                return Err(Asn1Error::MalformedValue);
+                return Err(Asn1Error::MalformedValue.into());
             }
             value = value.with_revoked_certificates(entries.into_elements())?;
         }
         if let Some(extensions) = extensions {
             value = value.with_extensions(extensions)?;
         }
-        Ok((element.total_len(), value))
+        Ok(value)
     }
 }
 
 impl EncodeContent for TbsCertList {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         let version = if self.version == Version::V2 {
             Asn1Integer::from(1).encoded_len(rules)
         } else {
@@ -210,24 +210,27 @@ impl EncodeContent for TbsCertList {
                 .map_or(0, |v| Explicit::new(&[0xa0], v).encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if self.version == Version::V2 {
-            at += Asn1Integer::from(1).encode(rules, &mut out[at..])?;
+            Asn1Integer::from(1).encode_to_writer(rules, out)?;
         }
-        at += self.signature.encode(rules, &mut out[at..])?;
-        at += self.issuer.encode(rules, &mut out[at..])?;
-        at += self.this_update.encode(rules, &mut out[at..])?;
+        self.signature.encode_to_writer(rules, out)?;
+        self.issuer.encode_to_writer(rules, out)?;
+        self.this_update.encode_to_writer(rules, out)?;
         if let Some(value) = &self.next_update {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
         if !self.revoked_certificates().is_empty() {
-            at += self.revoked_certificates.encode(rules, &mut out[at..])?;
+            self.revoked_certificates.encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.extensions {
-            at += Explicit::new(&[0xa0], value).encode(rules, &mut out[at..])?;
+            Explicit::new(&[0xa0], value).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -240,18 +243,24 @@ impl Tagged for TbsCertList {
 impl EncodeTagged for TbsCertList {}
 
 impl Encode for TbsCertList {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -330,14 +339,14 @@ mod tests {
     #[test]
     fn v1_cannot_carry_either_entry_extensions_or_crl_extensions() {
         assert_eq!(
-            minimal(Version::V1).with_extensions(extensions()),
-            Err(Asn1Error::MalformedValue)
+            failure(minimal(Version::V1).with_extensions(extensions())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         let entry = RevokedCertificate::new(1.into(), *minimal(Version::V1).this_update())
             .with_extensions(extensions());
         assert_eq!(
-            minimal(Version::V1).with_revoked_certificates(vec![entry.clone()]),
-            Err(Asn1Error::MalformedValue)
+            failure(minimal(Version::V1).with_revoked_certificates(vec![entry.clone()])),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         for value in [
             minimal(Version::V2).with_extensions(extensions()).unwrap(),
@@ -349,8 +358,8 @@ mod tests {
             wire.drain(2..5);
             wire[1] -= 3;
             assert_eq!(
-                TbsCertList::decode_der(&wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(TbsCertList::decode_der(&wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
     }
@@ -363,16 +372,19 @@ mod tests {
         missing.truncate(11);
         missing[1] = 9;
         assert_eq!(
-            TbsCertList::decode_der(&missing, &DecodingOptions::default()),
-            Err(Asn1Error::Truncated)
+            failure(TbsCertList::decode_der(
+                &missing,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         );
         let mut wrong = minimal(Version::V1)
             .encode_to_vec(&EncodingOptions::DER)
             .unwrap();
         wrong[11] = 4;
         assert_eq!(
-            TbsCertList::decode_der(&wrong, &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(TbsCertList::decode_der(&wrong, &DecodingOptions::default())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
         let mut repeated = minimal(Version::V1)
             .with_next_update(Time::new(2026, 1, 8, 0, 0, 0).unwrap())
@@ -381,17 +393,20 @@ mod tests {
         repeated.extend_from_slice(b"\x17\x0d260109000000Z");
         repeated[1] += 15;
         assert_eq!(
-            TbsCertList::decode_der(&repeated, &DecodingOptions::default()),
-            Err(Asn1Error::TrailingData)
+            failure(TbsCertList::decode_der(
+                &repeated,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         );
         assert_eq!(
-            TbsCertList::new(
+            failure(TbsCertList::new(
                 Version::V3,
                 AlgorithmIdentifier::new("1.3.101.112".parse().unwrap()),
                 "".parse().unwrap(),
                 Time::new(2026, 1, 1, 0, 0, 0).unwrap(),
-            ),
-            Err(Asn1Error::MalformedValue),
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue)),
         );
     }
 
@@ -403,8 +418,8 @@ mod tests {
                 .unwrap();
             wire[4] = number;
             assert_eq!(
-                TbsCertList::decode_der(&wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(TbsCertList::decode_der(&wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
         let mut wire = minimal(Version::V1)
@@ -413,8 +428,8 @@ mod tests {
         wire.extend_from_slice(&[0x30, 0]);
         wire[1] += 2;
         assert_eq!(
-            TbsCertList::decode_der(&wire, &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(TbsCertList::decode_der(&wire, &DecodingOptions::default())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 }

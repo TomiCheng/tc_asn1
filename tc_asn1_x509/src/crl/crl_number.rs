@@ -6,12 +6,12 @@
 //! ```
 //!
 //! Comparing numbers across CRLs from the same issuer belongs to the validator.
-
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 /// A monotonically increasing CRL sequence number.
@@ -24,7 +24,7 @@ use tc_asn1::{
 ///
 /// let number = CrlNumber::new(42)?;
 /// assert_eq!(number.to_string(), "42");
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct CrlNumber {
@@ -33,10 +33,10 @@ pub struct CrlNumber {
 
 impl CrlNumber {
     /// Creates a non-negative CRL number. Negative values are `MalformedValue`.
-    pub fn new(number: impl Into<Asn1Integer>) -> Result<Self, Asn1Error> {
+    pub fn new(number: impl Into<Asn1Integer>) -> io::Result<Self> {
         let number = number.into();
         if number.is_negative() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self { number })
     }
@@ -54,28 +54,37 @@ impl fmt::Display for CrlNumber {
 }
 
 impl DecodeContent for CrlNumber {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        Self::new(Asn1Integer::decode_content(value, context)?)
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::new(Asn1Integer::decode_content_from_reader(reader, context)?)
     }
 }
 
 impl DecodeInner for CrlNumber {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, number) = Asn1Integer::decode_inner(buff, context)?;
-        Ok((used, Self::new(number)?))
+    ) -> io::Result<Self> {
+        let number = Asn1Integer::decode_inner_from_reader(reader, context)?;
+        Self::new(number)
     }
 }
 
 impl EncodeContent for CrlNumber {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.number.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.number.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.number.encode_content_to_writer(rules, out)
     }
 }
 
@@ -88,17 +97,22 @@ impl Tagged for CrlNumber {
 impl EncodeTagged for CrlNumber {}
 
 impl Encode for CrlNumber {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::CrlNumber;
@@ -116,14 +130,23 @@ mod tests {
 
     #[test]
     fn negative_numbers_and_non_integer_tags_are_rejected() {
-        assert_eq!(CrlNumber::new(-1), Err(Asn1Error::MalformedValue));
+        assert_eq!(
+            failure(CrlNumber::new(-1)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
+        );
         assert!(matches!(
-            CrlNumber::decode(b"\x02\x01\xff", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(CrlNumber::decode(
+                b"\x02\x01\xff",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            CrlNumber::decode(b"\x04\x01\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(CrlNumber::decode(
+                b"\x04\x01\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

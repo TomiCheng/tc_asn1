@@ -30,7 +30,7 @@
 //! let (_, certificate) = Certificate::decode(der, &DecodingOptions::default())?;
 //! assert_eq!(certificate.subject().to_string(), "CN=IETF Test Demo");
 //! assert_eq!(certificate.tbs_raw(), &der[4..230]);
-//! # Ok::<(), tc_asn1::Asn1Error>(())
+//! # Ok::<(), std::io::Error>(())
 //! ```
 //!
 //! # Features
@@ -38,17 +38,17 @@
 //! - `chrono`, off by default, converts `cert::Time`, and through `tc_asn1`
 //!   UTCTime and GeneralizedTime, to and from `chrono::DateTime<Utc>`.
 
-#![no_std]
 #![deny(missing_docs)]
-
-extern crate alloc;
 
 pub mod alg;
 pub mod attr;
 pub mod cert;
 pub mod crl;
+mod decoding;
 pub mod ext;
 pub mod name;
 pub mod netscape;
 pub mod qualified;
 pub mod sigi;
+#[cfg(test)]
+mod test_util;

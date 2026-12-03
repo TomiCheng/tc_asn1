@@ -8,12 +8,13 @@
 //!
 //! At least one bound is required. Both fields use IMPLICIT tagging.
 //! The bounds do not replace the certificate validity period.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1GeneralizedTime, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Implicit, Tagged, tag,
+    Asn1Error, Asn1GeneralizedTime, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Implicit, Tagged, tag,
 };
 
 /// A private key's permitted usage period, with one or both bounds.
@@ -27,7 +28,7 @@ use tc_asn1::{
 /// let end = Asn1GeneralizedTime::new(2030, 1, 1, 0, 0, 0)?;
 /// let period = PrivateKeyUsagePeriod::new(None, Some(end))?;
 /// assert_eq!(period.not_after(), Some(&end));
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PrivateKeyUsagePeriod {
@@ -40,11 +41,11 @@ impl PrivateKeyUsagePeriod {
     pub fn new(
         not_before: Option<Asn1GeneralizedTime>,
         not_after: Option<Asn1GeneralizedTime>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if (not_before.is_none() && not_after.is_none())
             || matches!((&not_before, &not_after), (Some(a), Some(b)) if a > b)
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             not_before,
@@ -79,21 +80,20 @@ impl fmt::Display for PrivateKeyUsagePeriod {
 }
 
 impl DecodeInner for PrivateKeyUsagePeriod {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let start = fields.get_implicit_opt::<Asn1GeneralizedTime>([0x80])?;
-        let end = fields.get_implicit_opt::<Asn1GeneralizedTime>([0x81])?;
-        fields.end()?;
-        Ok((element.total_len(), Self::new(start, end)?))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let start = fields.field_implicit_opt::<Asn1GeneralizedTime>([0x80], context)?;
+        let end = fields.field_implicit_opt::<Asn1GeneralizedTime>([0x81], context)?;
+        fields.finish()?;
+        Self::new(start, end)
     }
 }
 
 impl EncodeContent for PrivateKeyUsagePeriod {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.not_before
             .as_ref()
             .map_or(0, |v| Implicit::new(&[0x80], v).encoded_len(rules))
@@ -103,15 +103,18 @@ impl EncodeContent for PrivateKeyUsagePeriod {
                 .map_or(0, |v| Implicit::new(&[0x81], v).encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(v) = &self.not_before {
-            at += Implicit::new(&[0x80], v).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x80], v).encode_to_writer(rules, out)?;
         }
         if let Some(v) = &self.not_after {
-            at += Implicit::new(&[0x81], v).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x81], v).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -124,17 +127,24 @@ impl Tagged for PrivateKeyUsagePeriod {
 impl EncodeTagged for PrivateKeyUsagePeriod {}
 
 impl Encode for PrivateKeyUsagePeriod {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{
         Asn1Error, Asn1GeneralizedTime, Decode, DecodingOptions, Encode, EncodingOptions,
     };
@@ -164,29 +174,32 @@ mod tests {
     #[test]
     fn empty_reversed_out_of_order_and_invalid_time_bounds_are_rejected() {
         assert!(matches!(
-            PrivateKeyUsagePeriod::decode(b"\x30\x00", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(PrivateKeyUsagePeriod::decode(
+                b"\x30\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            PrivateKeyUsagePeriod::decode(
+            failure(PrivateKeyUsagePeriod::decode(
                 b"\x30\x22\x80\x0f20310101000000Z\x81\x0f20300101000000Z",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::MalformedValue)
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            PrivateKeyUsagePeriod::decode(
+            failure(PrivateKeyUsagePeriod::decode(
                 b"\x30\x22\x81\x0f20310101000000Z\x80\x0f20300101000000Z",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::TrailingData)
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         assert!(matches!(
-            PrivateKeyUsagePeriod::decode(
+            failure(PrivateKeyUsagePeriod::decode(
                 b"\x30\x11\x80\x0f20301301000000Z",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::MalformedValue)
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
@@ -195,12 +208,12 @@ mod tests {
         let a = Asn1GeneralizedTime::new(2030, 1, 1, 0, 0, 0).unwrap();
         let b = Asn1GeneralizedTime::new(2031, 1, 1, 0, 0, 0).unwrap();
         assert!(matches!(
-            PrivateKeyUsagePeriod::new(None, None),
-            Err(Asn1Error::MalformedValue)
+            failure(PrivateKeyUsagePeriod::new(None, None)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            PrivateKeyUsagePeriod::new(Some(b), Some(a)),
-            Err(Asn1Error::MalformedValue)
+            failure(PrivateKeyUsagePeriod::new(Some(b), Some(a))),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(PrivateKeyUsagePeriod::new(Some(a), Some(a)).is_ok());
     }

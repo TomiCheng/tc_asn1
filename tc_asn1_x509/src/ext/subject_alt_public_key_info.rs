@@ -9,10 +9,11 @@
 //! This is a typed wrapper with the same encoding as `SubjectPublicKeyInfo`.
 //! Algorithm suitability, bit lengths, extension combinations and the signed
 //! data are the responsibility of the validator or signing layer.
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1BitString, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::{alg::AlgorithmIdentifier, cert::SubjectPublicKeyInfo};
@@ -30,7 +31,7 @@ use crate::{alg::AlgorithmIdentifier, cert::SubjectPublicKeyInfo};
 /// assert_eq!(value.as_subject_public_key_info().algorithm(), value.algorithm());
 /// let der = value.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(SubjectAltPublicKeyInfo::decode_der(&der, &DecodingOptions::default())?.1, value);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SubjectAltPublicKeyInfo(SubjectPublicKeyInfo);
@@ -64,12 +65,12 @@ impl From<SubjectPublicKeyInfo> for SubjectAltPublicKeyInfo {
 }
 
 impl DecodeInner for SubjectAltPublicKeyInfo {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, value) = SubjectPublicKeyInfo::decode_inner(buff, context)?;
-        Ok((used, Self(value)))
+    ) -> io::Result<Self> {
+        let value = SubjectPublicKeyInfo::decode_inner_from_reader(reader, context)?;
+        Ok(Self(value))
     }
 }
 
@@ -80,29 +81,38 @@ impl Tagged for SubjectAltPublicKeyInfo {
 }
 
 impl EncodeContent for SubjectAltPublicKeyInfo {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.0.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.0.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.0.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for SubjectAltPublicKeyInfo {}
 
 impl Encode for SubjectAltPublicKeyInfo {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.0.encoded_len(rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.0.encode(rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.0.encode_to_writer(rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, contents, failure};
     use tc_asn1::{
         Asn1BitString, Asn1Error, Decode, DecodingOptions, Encode, EncodeContent, EncodingOptions,
     };
@@ -147,12 +157,10 @@ mod tests {
                 inner.encode_to_vec(&rules).unwrap()
             );
             assert_eq!(value.content_len(&rules), inner.content_len(&rules));
-            let mut actual = [0u8; 128];
-            let mut expected = [0u8; 128];
-            let used = value.encode_content(&rules, &mut actual).unwrap();
-            let expected_used = inner.encode_content(&rules, &mut expected).unwrap();
-            assert_eq!(used, expected_used);
-            assert_eq!(actual, expected);
+            assert_eq!(
+                contents(&value, &[0xA0], &rules),
+                contents(&inner, &[0xA0], &rules)
+            );
         }
     }
 
@@ -177,8 +185,11 @@ mod tests {
     #[test]
     fn subject_alt_public_key_info_rejects_a_null_in_place_of_its_underlying_tag() {
         assert_eq!(
-            SubjectAltPublicKeyInfo::decode_der(b"\x05\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(SubjectAltPublicKeyInfo::decode_der(
+                b"\x05\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 }

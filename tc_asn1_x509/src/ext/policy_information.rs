@@ -6,13 +6,13 @@
 //!     policyQualifiers SEQUENCE SIZE (1..MAX) OF PolicyQualifierInfo OPTIONAL }
 //! CertPolicyId ::= OBJECT IDENTIFIER
 //! ```
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Oid, Asn1Ref, Asn1SequenceOf, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, NamedOid, Tagged, tag,
+    Asn1Error, Asn1Oid, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, NamedOid, Tagged, tag,
 };
 
 use crate::ext::PolicyQualifierInfo;
@@ -30,7 +30,7 @@ use crate::ext::PolicyQualifierInfo;
 /// assert_eq!(policy.policy_qualifiers().len(), 1);
 /// let der = policy.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(PolicyInformation::decode_der(&der, &DecodingOptions::default())?.1, policy);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct PolicyInformation {
@@ -78,29 +78,25 @@ impl fmt::Display for PolicyInformation {
 }
 
 impl DecodeInner for PolicyInformation {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let oid = fields.get::<Asn1Oid>()?;
-        let qualifiers = fields.get_opt::<Asn1SequenceOf<PolicyQualifierInfo>>()?;
-        fields.end()?;
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let oid = fields.field::<Asn1Oid>(context)?;
+        let qualifiers = fields.field_opt::<Asn1SequenceOf<PolicyQualifierInfo>>(context)?;
+        fields.finish()?;
         let qualifiers = match qualifiers {
-            Some(v) if v.elements().is_empty() => return Err(Asn1Error::MalformedValue),
+            Some(v) if v.elements().is_empty() => return Err(Asn1Error::MalformedValue.into()),
             Some(v) => v.into_elements(),
             None => Vec::new(),
         };
-        Ok((
-            element.total_len(),
-            Self::new(oid).with_qualifiers(qualifiers),
-        ))
+        Ok(Self::new(oid).with_qualifiers(qualifiers))
     }
 }
 
 impl EncodeContent for PolicyInformation {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.policy_identifier.encoded_len(rules)
             + if self.policy_qualifiers().is_empty() {
                 0
@@ -109,12 +105,16 @@ impl EncodeContent for PolicyInformation {
             }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.policy_identifier.encode(rules, out)?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.policy_identifier.encode_to_writer(rules, out)?;
         if !self.policy_qualifiers().is_empty() {
-            at += self.policy_qualifiers.encode(rules, &mut out[at..])?;
+            self.policy_qualifiers.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -127,28 +127,34 @@ impl Tagged for PolicyInformation {
 impl EncodeTagged for PolicyInformation {}
 
 impl Encode for PolicyInformation {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use super::PolicyInformation;
     use crate::ext::PolicyQualifierInfo;
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     #[test]
     fn missing_identifier_is_rejected() {
         let wire = &b"\x30\x00"[..];
         assert!(matches!(
-            PolicyInformation::decode(wire, &DecodingOptions::default()),
-            Err(tc_asn1::Asn1Error::Truncated)
+            failure(PolicyInformation::decode(wire, &DecodingOptions::default())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
     }
 
@@ -156,8 +162,8 @@ mod tests {
     fn extra_or_mistagged_optional_fields_are_rejected() {
         let wire = &b"\x30\x08\x06\x04\x55\x1d\x20\x00\x05\x00"[..];
         assert!(matches!(
-            PolicyInformation::decode(wire, &DecodingOptions::default()),
-            Err(tc_asn1::Asn1Error::TrailingData)
+            failure(PolicyInformation::decode(wire, &DecodingOptions::default())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 
@@ -165,8 +171,8 @@ mod tests {
     fn wrong_container_or_identifier_tags_are_rejected() {
         for wire in [&b"\x31\x00"[..], &b"\x30\x02\x05\x00"[..]] {
             assert!(matches!(
-                PolicyInformation::decode(wire, &DecodingOptions::default()),
-                Err(tc_asn1::Asn1Error::UnexpectedTag)
+                failure(PolicyInformation::decode(wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::UnexpectedTag))
             ));
         }
     }
@@ -189,11 +195,11 @@ mod tests {
             );
         }
         assert!(matches!(
-            PolicyInformation::decode(
+            failure(PolicyInformation::decode(
                 b"\x30\x08\x06\x04\x55\x1d\x20\x00\x30\x00",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::MalformedValue)
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 }

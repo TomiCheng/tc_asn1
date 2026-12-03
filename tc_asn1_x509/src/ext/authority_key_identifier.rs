@@ -15,12 +15,13 @@
 //! `keyIdentifier` in every certificate a conforming CA issues except a
 //! self-signed one, which is a profile rule left to the validator. All
 //! three fields are IMPLICIT, the second one an IMPLICIT SEQUENCE OF.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1OctetString, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Implicit, Tagged, tag,
+    Asn1Error, Asn1Integer, Asn1OctetString, Asn1Reader, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Implicit, Tagged, tag,
 };
 
 use crate::name::GeneralNames;
@@ -34,7 +35,7 @@ const AUTHORITY_CERT_SERIAL_NUMBER: &[u8] = &[0x82];
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Decode, DecodingOptions, Encode, EncodingOptions};
 /// use tc_asn1_x509::ext::AuthorityKeyIdentifier;
 ///
 /// // What nearly every certificate carries: the issuer's key identifier alone.
@@ -45,7 +46,7 @@ const AUTHORITY_CERT_SERIAL_NUMBER: &[u8] = &[0x82];
 /// let (_, back) = AuthorityKeyIdentifier::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back.key_identifier(), Some(&[0x9b, 0x1f, 0x5e, 0xed][..]));
 /// assert!(back.authority_cert_issuer().is_none());
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct AuthorityKeyIdentifier {
@@ -56,9 +57,9 @@ pub struct AuthorityKeyIdentifier {
 
 impl AuthorityKeyIdentifier {
     /// The key identifier alone; an empty one is `MalformedValue`.
-    pub fn from_key_identifier(key_identifier: &[u8]) -> Result<Self, Asn1Error> {
+    pub fn from_key_identifier(key_identifier: &[u8]) -> io::Result<Self> {
         if key_identifier.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             key_identifier: Some(Asn1OctetString::new(key_identifier)),
@@ -140,18 +141,18 @@ impl DecodeInner for AuthorityKeyIdentifier {
     /// SEQUENCE, an empty key identifier, or an issuer without a serial
     /// number or the reverse is `MalformedValue`. Variable time: branches
     /// only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let key_identifier = fields.get_implicit_opt::<Asn1OctetString>(KEY_IDENTIFIER)?;
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let key_identifier =
+            fields.field_implicit_opt::<Asn1OctetString>(KEY_IDENTIFIER, context)?;
         let authority_cert_issuer =
-            fields.get_implicit_opt::<GeneralNames>(AUTHORITY_CERT_ISSUER)?;
+            fields.field_implicit_opt::<GeneralNames>(AUTHORITY_CERT_ISSUER, context)?;
         let authority_cert_serial_number =
-            fields.get_implicit_opt::<Asn1Integer>(AUTHORITY_CERT_SERIAL_NUMBER)?;
-        fields.end()?;
+            fields.field_implicit_opt::<Asn1Integer>(AUTHORITY_CERT_SERIAL_NUMBER, context)?;
+        fields.finish()?;
 
         if key_identifier
             .as_ref()
@@ -159,16 +160,13 @@ impl DecodeInner for AuthorityKeyIdentifier {
             || authority_cert_issuer.is_some() != authority_cert_serial_number.is_some()
             || (key_identifier.is_none() && authority_cert_issuer.is_none())
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
-        Ok((
-            element.total_len(),
-            Self {
-                key_identifier,
-                authority_cert_issuer,
-                authority_cert_serial_number,
-            },
-        ))
+        Ok(Self {
+            key_identifier,
+            authority_cert_issuer,
+            authority_cert_serial_number,
+        })
     }
 }
 
@@ -179,7 +177,7 @@ impl Tagged for AuthorityKeyIdentifier {
 }
 
 impl EncodeContent for AuthorityKeyIdentifier {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.key_identifier
             .as_ref()
             .map_or(0, |id| Implicit::new(KEY_IDENTIFIER, id).encoded_len(rules))
@@ -194,38 +192,45 @@ impl EncodeContent for AuthorityKeyIdentifier {
                 })
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(id) = &self.key_identifier {
-            at += Implicit::new(KEY_IDENTIFIER, id).encode(rules, out)?;
+            Implicit::new(KEY_IDENTIFIER, id).encode_to_writer(rules, out)?;
         }
         if let Some(issuer) = &self.authority_cert_issuer {
-            at += Implicit::new(AUTHORITY_CERT_ISSUER, issuer).encode(rules, &mut out[at..])?;
+            Implicit::new(AUTHORITY_CERT_ISSUER, issuer).encode_to_writer(rules, out)?;
         }
         if let Some(serial) = &self.authority_cert_serial_number {
-            at += Implicit::new(AUTHORITY_CERT_SERIAL_NUMBER, serial)
-                .encode(rules, &mut out[at..])?;
+            Implicit::new(AUTHORITY_CERT_SERIAL_NUMBER, serial).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
 impl EncodeTagged for AuthorityKeyIdentifier {}
 
 impl Encode for AuthorityKeyIdentifier {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Asn1Integer, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -293,8 +298,8 @@ mod tests {
     #[test]
     fn the_pair_rule_an_empty_identifier_and_an_empty_sequence_are_rejected() {
         assert!(matches!(
-            AuthorityKeyIdentifier::from_key_identifier(&[]),
-            Err(Asn1Error::MalformedValue)
+            failure(AuthorityKeyIdentifier::from_key_identifier(&[])),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         for wire in [
             &[0x30, 0x00][..],                                             // nothing at all
@@ -304,19 +309,19 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    AuthorityKeyIdentifier::decode(wire, &options()),
-                    Err(Asn1Error::MalformedValue)
+                    failure(AuthorityKeyIdentifier::decode(wire, &options())),
+                    Err(Failure::Asn1(Asn1Error::MalformedValue))
                 ),
                 "{wire:02X?}"
             );
         }
         // fields out of order: the serial number is not what comes after [0]
         assert!(matches!(
-            AuthorityKeyIdentifier::decode(
+            failure(AuthorityKeyIdentifier::decode(
                 &[0x30, 0x06, 0x82, 0x01, 0x07, 0x80, 0x01, 0x01],
                 &options()
-            ),
-            Err(Asn1Error::TrailingData)
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 }

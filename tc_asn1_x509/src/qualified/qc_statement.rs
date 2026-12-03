@@ -11,9 +11,11 @@
 //! [`Asn1Object`]; which shape a statement requires belongs to the code that
 //! knows its OID, for example [`SemanticsInformation`](crate::qualified::SemanticsInformation)
 //! or [`MonetaryValue`](crate::qualified::MonetaryValue).
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Object, Asn1Oid, Asn1Ref, Children, Decode, DecodeContent, DecodeInner,
+    Asn1Object, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
     DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
@@ -29,7 +31,7 @@ use tc_asn1::{
 ///     compliance.encode_to_vec(&EncodingOptions::DER)?,
 ///     b"\x30\x08\x06\x06\x04\x00\x8e\x46\x01\x01"
 /// );
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct QcStatement {
@@ -67,11 +69,16 @@ impl QcStatement {
 }
 
 impl DecodeContent for QcStatement {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let statement_id = fields.get()?;
-        let statement_info = fields.get_any_opt()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let statement_id = fields.field(context)?;
+        let statement_info = fields.field_any_opt(context)?;
+        fields.finish()?;
         Ok(Self {
             statement_id,
             statement_info,
@@ -80,20 +87,16 @@ impl DecodeContent for QcStatement {
 }
 
 impl DecodeInner for QcStatement {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for QcStatement {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.statement_id.encoded_len(rules)
             + self
                 .statement_info
@@ -101,12 +104,16 @@ impl EncodeContent for QcStatement {
                 .map_or(0, |value| value.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.statement_id.encode(rules, out)?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.statement_id.encode_to_writer(rules, out)?;
         if let Some(value) = &self.statement_info {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -119,18 +126,21 @@ impl Tagged for QcStatement {
 impl EncodeTagged for QcStatement {}
 
 impl Encode for QcStatement {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
 
     use tc_asn1::{
         Asn1Integer, Asn1Object, Asn1SequenceOf, Decode, DecodingOptions, Encode, EncodingOptions,

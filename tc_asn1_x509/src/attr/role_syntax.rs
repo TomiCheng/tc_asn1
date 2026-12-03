@@ -8,9 +8,11 @@
 //!
 //! `roleAuthority` is IMPLICIT. `roleName` is a CHOICE, so its tag is EXPLICIT.
 //! What a role grants belongs to the application.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Children, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
+    Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
     EncodeContent, EncodeTagged, EncodingOptions, Explicit, Implicit, Tagged, tag,
 };
 
@@ -26,7 +28,7 @@ const ROLE_NAME: &[u8] = &[0xa1];
 ///
 /// let role = RoleSyntax::new(None, GeneralName::uri("urn:role:admin")?);
 /// assert!(role.role_authority().is_none());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RoleSyntax {
@@ -55,42 +57,46 @@ impl RoleSyntax {
 }
 
 impl DecodeContent for RoleSyntax {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let role_authority = fields.get_implicit_opt::<GeneralNames>(ROLE_AUTHORITY)?;
-        let role_name = fields.get_explicit::<GeneralName>(ROLE_NAME)?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader)?;
+        let role_authority = fields.field_implicit_opt::<GeneralNames>(ROLE_AUTHORITY, context)?;
+        let role_name = fields.field_explicit::<GeneralName>(ROLE_NAME, context)?;
+        fields.finish()?;
         Ok(Self::new(role_authority, role_name))
     }
 }
 
 impl DecodeInner for RoleSyntax {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, Self::TAG, context)
     }
 }
 
 impl EncodeContent for RoleSyntax {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.role_authority.as_ref().map_or(0, |value| {
             Implicit::new(ROLE_AUTHORITY, value).encoded_len(rules)
         }) + Explicit::new(ROLE_NAME, &self.role_name).encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(value) = &self.role_authority {
-            at += Implicit::new(ROLE_AUTHORITY, value).encode(rules, &mut out[at..])?;
+            Implicit::new(ROLE_AUTHORITY, value).encode_to_writer(rules, out)?;
         }
-        at += Explicit::new(ROLE_NAME, &self.role_name).encode(rules, &mut out[at..])?;
-        Ok(at)
+        Explicit::new(ROLE_NAME, &self.role_name).encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
@@ -103,18 +109,22 @@ impl Tagged for RoleSyntax {
 impl EncodeTagged for RoleSyntax {}
 
 impl Encode for RoleSyntax {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -152,8 +162,11 @@ mod tests {
     fn a_missing_role_name_is_rejected() {
         assert!(RoleSyntax::decode_der(b"\x30\x00", &DecodingOptions::default()).is_err());
         assert!(matches!(
-            RoleSyntax::decode_der(b"\x31\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(RoleSyntax::decode_der(
+                b"\x31\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

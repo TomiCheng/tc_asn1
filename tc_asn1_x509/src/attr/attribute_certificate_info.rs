@@ -19,11 +19,13 @@
 //! unique (RFC 5755 §4.2.7). Serial-number limits, name forms, digest policy,
 //! issuer authorization and extension semantics are checked by the validator.
 
-use alloc::vec::Vec;
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Asn1Integer, Asn1Ref, Asn1SequenceOf, Decode, DecodeInner,
-    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1BitString, Asn1Error, Asn1Integer, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode,
+    DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    tag,
 };
 use tc_asn1_x500::Attribute;
 
@@ -57,7 +59,7 @@ use crate::{
 ///     )?],
 /// )?;
 /// assert_eq!(info.attributes().len(), 1);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct AttributeCertificateInfo {
@@ -81,7 +83,7 @@ impl AttributeCertificateInfo {
         serial_number: Asn1Integer,
         attr_cert_validity_period: AttCertValidityPeriod,
         attributes: Vec<Attribute>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if attributes.is_empty()
             || attributes.iter().enumerate().any(|(i, a)| {
                 attributes[..i]
@@ -89,7 +91,7 @@ impl AttributeCertificateInfo {
                     .any(|b| a.attribute_type() == b.attribute_type())
             })
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             holder,
@@ -157,24 +159,23 @@ impl AttributeCertificateInfo {
 }
 
 impl DecodeInner for AttributeCertificateInfo {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        if fields.get::<Asn1Integer>()? != Asn1Integer::from(1) {
-            return Err(Asn1Error::MalformedValue);
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        if fields.field::<Asn1Integer>(context)? != Asn1Integer::from(1) {
+            return Err(Asn1Error::MalformedValue.into());
         }
-        let holder = fields.get()?;
-        let issuer = fields.get()?;
-        let signature = fields.get()?;
-        let serial_number = fields.get()?;
-        let attr_cert_validity_period = fields.get()?;
-        let attributes = fields.get::<Asn1SequenceOf<Attribute>>()?;
-        let issuer_unique_id = fields.get_opt()?;
-        let extensions = fields.get_opt()?;
-        fields.end()?;
+        let holder = fields.field(context)?;
+        let issuer = fields.field(context)?;
+        let signature = fields.field(context)?;
+        let serial_number = fields.field(context)?;
+        let attr_cert_validity_period = fields.field(context)?;
+        let attributes = fields.field::<Asn1SequenceOf<Attribute>>(context)?;
+        let issuer_unique_id = fields.field_opt(context)?;
+        let extensions = fields.field_opt(context)?;
+        fields.finish()?;
         let mut value = Self::new(
             holder,
             issuer,
@@ -185,12 +186,12 @@ impl DecodeInner for AttributeCertificateInfo {
         )?;
         value.issuer_unique_id = issuer_unique_id;
         value.extensions = extensions;
-        Ok((element.total_len(), value))
+        Ok(value)
     }
 }
 
 impl EncodeContent for AttributeCertificateInfo {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         Asn1Integer::from(1).encoded_len(rules)
             + self.holder.encoded_len(rules)
             + self.issuer.encoded_len(rules)
@@ -205,23 +206,26 @@ impl EncodeContent for AttributeCertificateInfo {
             + self.extensions.as_ref().map_or(0, |v| v.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = Asn1Integer::from(1).encode(rules, out)?;
-        at += self.holder.encode(rules, &mut out[at..])?;
-        at += self.issuer.encode(rules, &mut out[at..])?;
-        at += self.signature.encode(rules, &mut out[at..])?;
-        at += self.serial_number.encode(rules, &mut out[at..])?;
-        at += self
-            .attr_cert_validity_period
-            .encode(rules, &mut out[at..])?;
-        at += self.attributes.encode(rules, &mut out[at..])?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        Asn1Integer::from(1).encode_to_writer(rules, out)?;
+        self.holder.encode_to_writer(rules, out)?;
+        self.issuer.encode_to_writer(rules, out)?;
+        self.signature.encode_to_writer(rules, out)?;
+        self.serial_number.encode_to_writer(rules, out)?;
+        self.attr_cert_validity_period
+            .encode_to_writer(rules, out)?;
+        self.attributes.encode_to_writer(rules, out)?;
         if let Some(value) = &self.issuer_unique_id {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
         if let Some(value) = &self.extensions {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -234,18 +238,24 @@ impl Tagged for AttributeCertificateInfo {
 impl EncodeTagged for AttributeCertificateInfo {}
 
 impl Encode for AttributeCertificateInfo {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1BitString, Asn1Error, Asn1GeneralizedTime, Asn1Oid, Decode, DecodingOptions, Encode,
@@ -339,15 +349,15 @@ mod tests {
             vec![value.attributes()[0].clone(), value.attributes()[0].clone()],
         ] {
             assert_eq!(
-                AttributeCertificateInfo::new(
+                failure(AttributeCertificateInfo::new(
                     value.holder().clone(),
                     value.issuer().clone(),
                     value.signature().clone(),
                     1.into(),
                     *value.attr_cert_validity_period(),
                     attributes
-                ),
-                Err(Asn1Error::MalformedValue),
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue)),
             );
         }
         let wire = value.encode_to_vec(&EncodingOptions::DER).unwrap();
@@ -356,16 +366,22 @@ mod tests {
         empty.extend_from_slice(&[0x30, 0]);
         empty[1] -= 11;
         assert_eq!(
-            AttributeCertificateInfo::decode_der(&empty, &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(AttributeCertificateInfo::decode_der(
+                &empty,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         let mut duplicate = wire.clone();
         duplicate.extend_from_slice(&wire[attr_start + 2..]);
         duplicate[1] += 11;
         duplicate[attr_start + 1] += 11;
         assert_eq!(
-            AttributeCertificateInfo::decode_der(&duplicate, &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(AttributeCertificateInfo::decode_der(
+                &duplicate,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 
@@ -375,23 +391,29 @@ mod tests {
             let mut wire = sample().encode_to_vec(&EncodingOptions::DER).unwrap();
             wire[4] = number;
             assert_eq!(
-                AttributeCertificateInfo::decode_der(&wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(AttributeCertificateInfo::decode_der(
+                    &wire,
+                    &DecodingOptions::default()
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
         assert_eq!(
-            AttributeCertificateInfo::decode_der(
+            failure(AttributeCertificateInfo::decode_der(
                 b"\x30\x03\x02\x01\x01",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::Truncated)
+            )),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         );
         let mut wire = sample().encode_to_vec(&EncodingOptions::DER).unwrap();
         wire.extend_from_slice(&[5, 0]);
         wire[1] += 2;
         assert_eq!(
-            AttributeCertificateInfo::decode_der(&wire, &DecodingOptions::default()),
-            Err(Asn1Error::TrailingData)
+            failure(AttributeCertificateInfo::decode_der(
+                &wire,
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         );
     }
 }

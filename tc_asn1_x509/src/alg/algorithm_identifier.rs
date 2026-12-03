@@ -12,13 +12,13 @@
 //! RSA-PSS. The parameters are kept as a decoded [`Asn1Object`] and are not
 //! interpreted here; which shape an algorithm requires is checked by the
 //! code that uses it.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Null, Asn1Object, Asn1Oid, Asn1Ref, Children, Decode, DecodeContent,
-    DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
-    tag,
+    Asn1Null, Asn1Object, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 /// An algorithm OID with its optional parameters.
@@ -48,7 +48,7 @@ use tc_asn1::{
 /// // Ed25519 takes none.
 /// let ed = AlgorithmIdentifier::new("1.3.101.112".parse()?);
 /// assert!(ed.parameters().is_none());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct AlgorithmIdentifier {
@@ -108,14 +108,19 @@ impl fmt::Display for AlgorithmIdentifier {
 }
 
 impl DecodeContent for AlgorithmIdentifier {
+    const CONSTRUCTED: bool = true;
+
     /// Whatever follows the OID, if anything, is the parameters; as under
     /// `30` on its own or under an IMPLICIT tag. Variable time: branches only
     /// on the encoding structure.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut children = Children::from_contents(value, context)?;
-        let algorithm: Asn1Oid = children.get()?;
-        let parameters = children.get_any_opt()?;
-        children.end()?;
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::from_contents(reader)?;
+        let algorithm: Asn1Oid = children.field(context)?;
+        let parameters = children.field_any_opt(context)?;
+        children.finish()?;
         Ok(Self {
             algorithm,
             parameters,
@@ -125,13 +130,11 @@ impl DecodeContent for AlgorithmIdentifier {
 
 impl DecodeInner for AlgorithmIdentifier {
     /// Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        crate::decoding::decode_tagged(reader, tag::SEQUENCE, context)
     }
 }
 
@@ -143,36 +146,45 @@ impl Tagged for AlgorithmIdentifier {
 
 impl EncodeContent for AlgorithmIdentifier {
     /// The fields' TLVs back to back. Variable time: branches only on the structure.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.algorithm.encoded_len(rules)
             + self.parameters.as_ref().map_or(0, |p| p.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.algorithm.encode(rules, out)?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.algorithm.encode_to_writer(rules, out)?;
         if let Some(parameters) = &self.parameters {
-            at += parameters.encode(rules, &mut out[at..])?;
+            parameters.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
 impl EncodeTagged for AlgorithmIdentifier {}
 
 impl Encode for AlgorithmIdentifier {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1Error, Asn1Object, Asn1Oid, Decode, DecodingOptions, Encode, EncodingOptions,
@@ -264,31 +276,31 @@ mod tests {
         assert_eq!(used, indefinite.len());
         assert_eq!(id.encode_to_vec(&der()).unwrap(), RSA_SHA256);
         assert!(matches!(
-            AlgorithmIdentifier::decode_der(indefinite, &options()),
-            Err(Asn1Error::NotDer)
+            failure(AlgorithmIdentifier::decode_der(indefinite, &options())),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
     }
 
     #[test]
     fn missing_oid_and_extra_fields_are_rejected() {
         assert!(matches!(
-            AlgorithmIdentifier::decode(b"\x30\x00", &options()),
-            Err(Asn1Error::Truncated)
+            failure(AlgorithmIdentifier::decode(b"\x30\x00", &options())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
         assert!(matches!(
-            AlgorithmIdentifier::decode(b"\x30\x02\x05\x00", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(AlgorithmIdentifier::decode(b"\x30\x02\x05\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         let mut extra: Vec<u8> = RSA_SHA256.to_vec();
         extra.extend_from_slice(b"\x05\x00");
         extra[1] += 2;
         assert!(matches!(
-            AlgorithmIdentifier::decode(&extra, &options()),
-            Err(Asn1Error::TrailingData)
+            failure(AlgorithmIdentifier::decode(&extra, &options())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         assert!(matches!(
-            AlgorithmIdentifier::decode(&RSA_SHA256[..6], &options()),
-            Err(Asn1Error::Truncated)
+            failure(AlgorithmIdentifier::decode(&RSA_SHA256[..6], &options())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
     }
 }

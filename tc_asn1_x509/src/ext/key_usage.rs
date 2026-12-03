@@ -11,13 +11,13 @@
 //! octet. Nine bits are defined, at least one must be set, and DER drops the
 //! trailing zero bits (X.690 §11.2.2), so `keyCertSign | cRLSign` is
 //! `03 02 01 06` rather than `03 02 00 06`.
-
-use core::fmt;
-use core::ops::{BitOr, BitOrAssign};
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::ops::{BitOr, BitOrAssign};
 
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1BitString, Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 /// The set of purposes a key may be used for. Combine flags with `|`.
@@ -37,7 +37,7 @@ use tc_asn1::{
 /// let der = usage.encode_to_vec(&EncodingOptions::DER)?;
 /// let (_, back) = KeyUsage::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back, usage);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct KeyUsage {
@@ -81,9 +81,9 @@ impl KeyUsage {
 
     /// From the raw bits, `1 << (31 - i)` for bit `i`. No bit set or an
     /// undefined bit set is `MalformedValue`.
-    pub fn from_bits(bits: u32) -> Result<Self, Asn1Error> {
+    pub fn from_bits(bits: u32) -> io::Result<Self> {
         if bits == 0 || bits & !Self::DEFINED != 0 {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self { bits })
     }
@@ -142,24 +142,24 @@ impl DecodeInner for KeyUsage {
     /// Bits past the ninth must be zero; no bit set is `MalformedValue`.
     /// Under DER a trailing zero bit is `NotDer`, since X.690 §11.2.2 wants
     /// it dropped. Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, bit_string) = Asn1BitString::decode_inner(buff, context)?;
+    ) -> io::Result<Self> {
+        let bit_string = Asn1BitString::decode_inner_from_reader(reader, context)?;
         let bytes = bit_string.as_bytes();
         let (head, rest) = bytes.split_at(bytes.len().min(4));
         if rest.iter().any(|byte| *byte != 0) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         let mut octets = [0; 4];
         octets[..head.len()].copy_from_slice(head);
         let bits = u32::from_be_bytes(octets);
         let usage = Self::from_bits(bits)?;
         if context.is_der() && bit_string.bit_len() != usage.bit_string().bit_len() {
-            return Err(Asn1Error::NotDer);
+            return Err(Asn1Error::NotDer.into());
         }
-        Ok((used, usage))
+        Ok(usage)
     }
 }
 
@@ -171,30 +171,38 @@ impl Tagged for KeyUsage {
 
 impl EncodeContent for KeyUsage {
     /// Always the shortest form, under every rule set.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.bit_string().content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.bit_string().encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.bit_string().encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for KeyUsage {}
 
 impl Encode for KeyUsage {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions};
 
@@ -255,8 +263,8 @@ mod tests {
                 KeyUsage::DIGITAL_SIGNATURE | KeyUsage::KEY_ENCIPHERMENT
             );
             assert!(matches!(
-                KeyUsage::decode_der(wire, &options()),
-                Err(Asn1Error::NotDer)
+                failure(KeyUsage::decode_der(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::NotDer))
             ));
         }
     }
@@ -270,17 +278,17 @@ mod tests {
             b"\x03\x04\x00\xa0\x00\x01", // a set bit far out
         ] {
             assert!(matches!(
-                KeyUsage::decode(wire, &options()),
-                Err(Asn1Error::MalformedValue)
+                failure(KeyUsage::decode(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
         assert!(matches!(
-            KeyUsage::from_bits(0),
-            Err(Asn1Error::MalformedValue)
+            failure(KeyUsage::from_bits(0)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            KeyUsage::from_bits(1 << 6),
-            Err(Asn1Error::MalformedValue)
+            failure(KeyUsage::from_bits(1 << 6)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert_eq!(
             KeyUsage::from_bits(0x8000_0000).unwrap(),
