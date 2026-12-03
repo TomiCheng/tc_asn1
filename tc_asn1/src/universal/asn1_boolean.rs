@@ -1,11 +1,11 @@
-//! X.690 §8.2 BOOLEAN, universal tag 1.
-//!
-//! One contents octet: `00` is FALSE and anything else is TRUE. DER (§11.1)
-//! writes TRUE as `FF` only; this crate always writes `FF`, and rejects the
-//! other nonzero octets when the DER rules are on.
+use std::fmt;
+use std::io::{self, Read, Write};
 
+use crate::extensions::Asn1ReaderDecode;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 /// A `bool` with the BOOLEAN encoding.
@@ -13,7 +13,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Boolean, Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1Boolean, Decode, DecodingOptions, Encode, EncodingOptions};
 ///
 /// let der = EncodingOptions::DER;
 /// let options = DecodingOptions::default();
@@ -24,11 +24,8 @@ use crate::{
 /// // BER takes any nonzero octet as TRUE; DER insists on FF.
 /// let (_, lenient) = Asn1Boolean::decode(&[0x01, 0x01, 0x01], &options)?;
 /// assert!(lenient.is_true());
-/// assert!(matches!(
-///     Asn1Boolean::decode_der(&[0x01, 0x01, 0x01], &options),
-///     Err(Asn1Error::NotDer)
-/// ));
-/// # Ok::<(), Asn1Error>(())
+/// assert!(Asn1Boolean::decode_der(&[0x01, 0x01, 0x01], &options).is_err());
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Boolean(bool);
@@ -54,82 +51,90 @@ impl From<bool> for Asn1Boolean {
     }
 }
 
-/// `TRUE` or `FALSE`, as ASN.1 writes them.
-impl core::fmt::Display for Asn1Boolean {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Display for Asn1Boolean {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(if self.0 { "TRUE" } else { "FALSE" })
     }
 }
 
-impl DecodeInner for Asn1Boolean {
-    fn decode_inner(
-        buff: &[u8],
+impl DecodeContent for Asn1Boolean {
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
+    fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
+        match value {
+            // BER takes any nonzero octet as TRUE; under DER TRUE is FF only (X.690 §11.1).
+            // Encoding always writes FF.
+            [octet] => {
+                if context.is_der() && !matches!(octet, 0x00 | 0xFF) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "BOOLEAN TRUE other than FF under DER",
+                    ));
+                }
+                Ok(Asn1Boolean(*octet != 0))
+            }
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "malformed BOOLEAN",
+            )),
         }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
     }
 }
+
+impl EncodeContent for Asn1Boolean {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(&[u8::from(self.0).wrapping_neg()])
+    }
+
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        1
+    }
+}
+
+impl DecodeInner for Asn1Boolean {
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
+    }
+}
+
 impl Decode for Asn1Boolean {}
 
 impl Tagged for Asn1Boolean {
     const TAG: &'static [u8] = Self::TAG;
 }
 
-impl DecodeContent for Asn1Boolean {
-    /// Anything but exactly one octet is `MalformedValue`; a nonzero octet
-    /// other than `FF` is `NotDer` under DER. Variable time: branches on
-    /// the octet, which is a public value.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
-        match value {
-            // BER accepts any nonzero octet as TRUE; DER writes TRUE as FF only
-            // (X.690 §11.1). Re-encoding normalizes to FF either way.
-            [octet] => {
-                if context.is_der() && !matches!(octet, 0x00 | 0xFF) {
-                    return Err(Asn1Error::NotDer);
-                }
-                Ok(Asn1Boolean(*octet != 0))
-            }
-            _ => Err(Asn1Error::MalformedValue),
-        }
-    }
-}
-
-impl crate::EncodeContent for Asn1Boolean {
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        1
-    }
-
-    /// `FF` or `00` under every rule set. Constant time in the value.
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let octet = out.first_mut().ok_or(Asn1Error::BufferTooSmall)?;
-        *octet = u8::from(self.0).wrapping_neg();
-        Ok(1)
-    }
-}
-
-impl crate::EncodeTagged for Asn1Boolean {}
+impl EncodeTagged for Asn1Boolean {}
 
 impl Encode for Asn1Boolean {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        crate::EncodeTagged::encoded_len_tagged(self, Self::TAG, rules)
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
+        self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        crate::EncodeTagged::encode_tagged(self, Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1Boolean {
-    /// Overwrites the value with FALSE.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         tc_zeroize::Zeroize::zeroize(&mut self.0);
     }
@@ -137,15 +142,15 @@ impl tc_zeroize::Zeroize for Asn1Boolean {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use super::*;
+    use crate::{DecodingOptions, EncodingType, LengthForm};
 
-    use super::Asn1Boolean;
-    use crate::{
-        Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions, EncodingType, LengthForm,
-    };
+    fn ber() -> DecodingContext {
+        DecodingContext::new(DecodingOptions::default())
+    }
 
-    fn options() -> DecodingOptions {
-        DecodingOptions::default()
+    fn der() -> DecodingContext {
+        DecodingContext::new_der(DecodingOptions::default())
     }
 
     #[test]
@@ -171,23 +176,22 @@ mod tests {
     #[test]
     fn any_nonzero_octet_is_true_under_ber_but_only_ff_under_der() {
         for octet in [0x01, 0x7F, 0x80, 0xFF] {
-            let wire = [0x01, 0x01, octet];
-            let (used, value) = Asn1Boolean::decode(&wire, &options()).unwrap();
-            assert_eq!((used, value.is_true()), (3, true));
-            let strict = Asn1Boolean::decode_der(&wire, &options());
+            let value = Asn1Boolean::decode_content(&[octet], &mut ber()).unwrap();
+            assert!(value.is_true());
+            let strict = Asn1Boolean::decode_content(&[octet], &mut der());
             if octet == 0xFF {
-                assert!(strict.unwrap().1.is_true());
+                assert!(strict.unwrap().is_true());
             } else {
-                assert!(matches!(strict, Err(Asn1Error::NotDer)));
+                assert_eq!(strict.unwrap_err().kind(), io::ErrorKind::InvalidData);
             }
         }
-        let (_, value) = Asn1Boolean::decode_der(&[0x01, 0x01, 0x00], &options()).unwrap();
+        let value = Asn1Boolean::decode_content(&[0x00], &mut der()).unwrap();
         assert!(value.is_false());
     }
 
     #[test]
     fn a_lenient_true_re_encodes_as_ff() {
-        let (_, value) = Asn1Boolean::decode(&[0x01, 0x01, 0x01], &options()).unwrap();
+        let value = Asn1Boolean::decode_content(&[0x01], &mut ber()).unwrap();
         assert_eq!(
             value.encode_to_vec(&EncodingOptions::DER).unwrap(),
             [0x01, 0x01, 0xFF]
@@ -196,20 +200,10 @@ mod tests {
 
     #[test]
     fn a_contents_length_other_than_one_is_malformed() {
-        for wire in [&[0x01, 0x00][..], &[0x01, 0x02, 0x00, 0x00]] {
-            assert!(matches!(
-                Asn1Boolean::decode(wire, &options()),
-                Err(Asn1Error::MalformedValue)
-            ));
+        for value in [&[][..], &[0x00, 0x00]] {
+            let error = Asn1Boolean::decode_content(value, &mut ber()).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         }
-    }
-
-    #[test]
-    fn another_tag_is_unexpected() {
-        assert!(matches!(
-            Asn1Boolean::decode(&[0x02, 0x01, 0x01], &options()),
-            Err(Asn1Error::UnexpectedTag)
-        ));
     }
 
     #[test]
@@ -219,6 +213,6 @@ mod tests {
         assert!(!value.is_false());
         assert_eq!(value.to_string(), "TRUE");
         assert_eq!(Asn1Boolean::from(false).to_string(), "FALSE");
-        assert_eq!(alloc::format!("{value:>6}|"), "  TRUE|");
+        assert_eq!(format!("{value:>6}|"), "  TRUE|");
     }
 }

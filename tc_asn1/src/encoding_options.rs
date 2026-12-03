@@ -1,5 +1,3 @@
-//! What an encoder is told about the form to produce.
-
 use crate::{EncodingType, LengthForm};
 
 /// The choices an encoding is made under, passed to every
@@ -29,7 +27,7 @@ use crate::{EncodingType, LengthForm};
 /// // constructed value in `80 ... 00 00`.
 /// let indefinite = set.encode_to_vec(&EncodingOptions::new(EncodingType::Ber(LengthForm::Indefinite)))?;
 /// assert_eq!(indefinite, [0x31, 0x80, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01, 0x00, 0x00]);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EncodingOptions {

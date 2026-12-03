@@ -8,9 +8,12 @@
 //! ```
 //!
 //! Serial numbers and issuer identifiers are retained without profile checks.
+use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Asn1Integer, Asn1Ref, Children, Decode, DecodeContent, DecodeInner,
+    Asn1BitString, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeContent, DecodeInner,
     DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
@@ -24,7 +27,7 @@ use crate::name::GeneralNames;
 /// let issuer = GeneralNames::new(vec![GeneralName::DirectoryName("CN=CA".parse()?)])?;
 /// let reference = IssuerSerial::new(issuer, 42.into());
 /// assert_eq!(reference.serial(), &42.into());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct IssuerSerial {
@@ -66,12 +69,18 @@ impl IssuerSerial {
 }
 
 impl DecodeContent for IssuerSerial {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let issuer = fields.get()?;
-        let serial = fields.get()?;
-        let issuer_uid = fields.get_opt()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
+        let issuer = fields.field(context)?;
+        let serial = fields.field(context)?;
+        let issuer_uid = fields.field_opt(context)?;
+        fields.finish()?;
         Ok(Self {
             issuer,
             serial,
@@ -81,32 +90,32 @@ impl DecodeContent for IssuerSerial {
 }
 
 impl DecodeInner for IssuerSerial {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
 impl EncodeContent for IssuerSerial {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.issuer.encoded_len(rules)
             + self.serial.encoded_len(rules)
             + self.issuer_uid.as_ref().map_or(0, |v| v.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.issuer.encode(rules, out)?;
-        at += self.serial.encode(rules, &mut out[at..])?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.issuer.encode_to_writer(rules, out)?;
+        self.serial.encode_to_writer(rules, out)?;
         if let Some(value) = &self.issuer_uid {
-            at += value.encode(rules, &mut out[at..])?;
+            value.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -119,18 +128,24 @@ impl Tagged for IssuerSerial {
 impl EncodeTagged for IssuerSerial {}
 
 impl Encode for IssuerSerial {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1BitString, Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -172,15 +187,21 @@ mod tests {
     #[test]
     fn absent_serials_wrong_issuer_tags_and_extra_fields_are_rejected() {
         for (wire, error) in [
-            (&b"\x30\x05\x30\x03\x82\x01a"[..], Asn1Error::Truncated),
-            (&b"\x30\x02\x05\x00"[..], Asn1Error::UnexpectedTag),
+            (
+                &b"\x30\x05\x30\x03\x82\x01a"[..],
+                Failure::Kind(ErrorKind::UnexpectedEof),
+            ),
+            (
+                &b"\x30\x02\x05\x00"[..],
+                Failure::Asn1(Asn1Error::UnexpectedTag),
+            ),
             (
                 &b"\x30\x0a\x30\x03\x82\x01a\x02\x01\x01\x05\x00"[..],
-                Asn1Error::TrailingData,
+                Failure::Kind(ErrorKind::InvalidData),
             ),
         ] {
             assert_eq!(
-                IssuerSerial::decode_der(wire, &DecodingOptions::default()),
+                failure(IssuerSerial::decode_der(wire, &DecodingOptions::default())),
                 Err(error)
             );
         }

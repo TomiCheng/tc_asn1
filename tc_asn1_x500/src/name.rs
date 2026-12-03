@@ -17,12 +17,12 @@
 //! when the subjectAltName extension carries the identity. Whether a
 //! particular field may be empty is a profile check, not this type's.
 
-use alloc::vec::Vec;
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1SequenceOf, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::RelativeDistinguishedName;
@@ -70,7 +70,7 @@ mod from_str;
 /// let other: Name = "cn=ALICE, o=example, c=tw".parse()?;
 /// assert_ne!(other, name);
 /// assert!(other.equivalent(&name));
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Name {
@@ -121,12 +121,12 @@ impl fmt::Display for Name {
 }
 
 impl DecodeInner for Name {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, rdns) = Asn1SequenceOf::decode_inner(buff, context)?;
-        Ok((used, Self { rdns }))
+    ) -> io::Result<Self> {
+        let rdns = Asn1SequenceOf::decode_inner_from_reader(reader, context)?;
+        Ok(Self { rdns })
     }
 }
 
@@ -137,32 +137,37 @@ impl Tagged for Name {
 }
 
 impl EncodeContent for Name {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.rdns.content_len(rules)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.rdns.encode_content_to_writer(rules, out)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.rdns.encode_content(rules, out)
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
+        self.rdns.content_len(rules)
     }
 }
 
 impl EncodeTagged for Name {}
 
 impl Encode for Name {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
-
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::Name;
@@ -246,20 +251,20 @@ mod tests {
         let mut as_set: Vec<u8> = NAME.to_vec();
         as_set[0] = 0x31;
         assert!(matches!(
-            Name::decode(&as_set, &options()),
+            crate::test_util::asn1(Name::decode(&as_set, &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
         // an RDN that is a SEQUENCE instead of a SET
         let mut bad_rdn: Vec<u8> = NAME.to_vec();
         bad_rdn[2] = 0x30;
         assert!(matches!(
-            Name::decode(&bad_rdn, &options()),
+            crate::test_util::asn1(Name::decode(&bad_rdn, &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
         // an empty RDN
         let empty_rdn = b"\x30\x02\x31\x00";
         assert!(matches!(
-            Name::decode(empty_rdn, &options()),
+            crate::test_util::asn1(Name::decode(empty_rdn, &options())),
             Err(Asn1Error::MalformedValue)
         ));
     }

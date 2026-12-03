@@ -9,12 +9,12 @@
 //! ```
 //!
 //! These are enumeration values, not the bit positions in `ReasonFlags`.
-
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Enumerated, Asn1Error, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Enumerated, Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 /// The reason for a CRL entry, including removal from a delta CRL.
@@ -25,7 +25,7 @@ use tc_asn1::{
 ///
 /// assert_eq!(CrlReason::RemoveFromCrl.encode_to_vec(&EncodingOptions::DER)?, [10, 1, 8]);
 /// assert_eq!(CrlReason::KeyCompromise.to_string(), "keyCompromise");
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum CrlReason {
@@ -58,7 +58,7 @@ impl CrlReason {
     }
 
     /// Returns the named reason, rejecting unassigned values with `MalformedValue`.
-    pub fn from_number(number: u8) -> Result<Self, Asn1Error> {
+    pub fn from_number(number: u8) -> io::Result<Self> {
         match number {
             0 => Ok(Self::Unspecified),
             1 => Ok(Self::KeyCompromise),
@@ -70,7 +70,7 @@ impl CrlReason {
             8 => Ok(Self::RemoveFromCrl),
             9 => Ok(Self::PrivilegeWithdrawn),
             10 => Ok(Self::AaCompromise),
-            _ => Err(Asn1Error::MalformedValue),
+            _ => Err(Asn1Error::MalformedValue.into()),
         }
     }
 }
@@ -93,25 +93,28 @@ impl fmt::Display for CrlReason {
 }
 
 impl DecodeInner for CrlReason {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, value) = Asn1Enumerated::decode_inner(buff, context)?;
+    ) -> io::Result<Self> {
+        let value = Asn1Enumerated::decode_inner_from_reader(reader, context)?;
         let number = u64::try_from(&value).map_err(|_| Asn1Error::MalformedValue)?;
         let number = u8::try_from(number).map_err(|_| Asn1Error::MalformedValue)?;
-        Ok((used, Self::from_number(number)?))
+        Self::from_number(number)
     }
 }
 
 impl EncodeContent for CrlReason {
-    fn content_len(&self, _rules: &EncodingOptions) -> usize {
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
         1
     }
 
-    fn encode_content(&self, _rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        *out.first_mut().ok_or(Asn1Error::BufferTooSmall)? = self.number();
-        Ok(1)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(&[self.number()])
     }
 }
 
@@ -124,18 +127,22 @@ impl Tagged for CrlReason {
 impl EncodeTagged for CrlReason {}
 
 impl Encode for CrlReason {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -177,8 +184,8 @@ mod tests {
             &b"\x0a\x02\x01\x00"[..],
         ] {
             assert_eq!(
-                CrlReason::decode_der(wire, &DecodingOptions::default()),
-                Err(Asn1Error::MalformedValue)
+                failure(CrlReason::decode_der(wire, &DecodingOptions::default())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
     }
@@ -186,8 +193,11 @@ mod tests {
     #[test]
     fn an_integer_is_not_accepted_in_place_of_an_enumerated_reason() {
         assert_eq!(
-            CrlReason::decode_der(b"\x02\x01\x01", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(CrlReason::decode_der(
+                b"\x02\x01\x01",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 }

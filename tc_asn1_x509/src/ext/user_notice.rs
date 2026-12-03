@@ -5,12 +5,13 @@
 //!     noticeRef    NoticeReference OPTIONAL,
 //!     explicitText DisplayText OPTIONAL }
 //! ```
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
-    EncodingOptions, Tagged, tag,
+    Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
+    EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::ext::{DisplayText, NoticeReference};
@@ -27,7 +28,7 @@ use crate::ext::{DisplayText, NoticeReference};
 /// assert_eq!(notice.explicit_text().unwrap().as_str(), "For authorized use only");
 /// let der = notice.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(UserNotice::decode_der(&der, &DecodingOptions::default())?.1, notice);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct UserNotice {
@@ -71,21 +72,21 @@ impl fmt::Display for UserNotice {
 }
 
 impl DecodeInner for UserNotice {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let notice_ref = fields.get_opt::<NoticeReference>()?;
-        let explicit_text = fields.get_any_opt::<DisplayText>()?;
-        fields.end()?;
-        Ok((element.total_len(), Self::new(notice_ref, explicit_text)))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let notice_ref = fields.field_opt::<NoticeReference>(context)?;
+        let explicit_text = fields.field_any_opt::<DisplayText>(context)?;
+        fields.finish()?;
+        Ok(Self::new(notice_ref, explicit_text))
     }
 }
 
 impl EncodeContent for UserNotice {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.notice_ref.as_ref().map_or(0, |v| v.encoded_len(rules))
             + self
                 .explicit_text
@@ -93,15 +94,18 @@ impl EncodeContent for UserNotice {
                 .map_or(0, |v| v.encoded_len(rules))
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(v) = &self.notice_ref {
-            at += v.encode(rules, &mut out[at..])?;
+            v.encode_to_writer(rules, out)?;
         }
         if let Some(v) = &self.explicit_text {
-            at += v.encode(rules, &mut out[at..])?;
+            v.encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -114,20 +118,26 @@ impl Tagged for UserNotice {
 impl EncodeTagged for UserNotice {}
 
 impl Encode for UserNotice {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
     use super::UserNotice;
     use crate::ext::{DisplayText, NoticeReference};
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     #[test]
@@ -156,12 +166,18 @@ mod tests {
     #[test]
     fn extra_text_and_wrong_text_tags_are_rejected() {
         assert!(matches!(
-            UserNotice::decode(b"\x30\x06\x0c\x01a\x0c\x01b", &DecodingOptions::default()),
-            Err(Asn1Error::TrailingData)
+            failure(UserNotice::decode(
+                b"\x30\x06\x0c\x01a\x0c\x01b",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         assert!(matches!(
-            UserNotice::decode(b"\x30\x03\x13\x01a", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(UserNotice::decode(
+                b"\x30\x03\x13\x01a",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

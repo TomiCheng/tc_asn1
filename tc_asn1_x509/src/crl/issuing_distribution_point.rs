@@ -13,10 +13,12 @@
 //! The name has an EXPLICIT wrapper; the remaining fields are IMPLICIT.
 //! Certificate scope flags are mutually exclusive. An empty scope is accepted
 //! as ASN.1, although RFC 5280 forbids issuers from emitting an empty extension.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Boolean, Asn1Error, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Explicit, Implicit, Tagged, tag,
+    Asn1Boolean, Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Explicit, Implicit, Tagged, tag,
 };
 
 use crate::crl::{DistributionPointName, ReasonFlags};
@@ -30,7 +32,7 @@ use crate::crl::{DistributionPointName, ReasonFlags};
 /// let scope = IssuingDistributionPoint::new(None, false, true, None, false, false)?;
 /// assert!(scope.only_contains_ca_certs());
 /// assert_eq!(scope.encode_to_vec(&EncodingOptions::DER)?, [0x30, 3, 0x82, 1, 0xff]);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct IssuingDistributionPoint {
@@ -52,13 +54,13 @@ impl IssuingDistributionPoint {
         only_some_reasons: Option<ReasonFlags>,
         indirect_crl: bool,
         only_contains_attribute_certs: bool,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if u8::from(only_contains_user_certs)
             + u8::from(only_contains_ca_certs)
             + u8::from(only_contains_attribute_certs)
             > 1
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             distribution_point,
@@ -102,36 +104,33 @@ impl IssuingDistributionPoint {
 }
 
 impl DecodeInner for IssuingDistributionPoint {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let point = fields.get_explicit_opt::<DistributionPointName>([0xa0])?;
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let point = fields.field_explicit_opt::<DistributionPointName>([0xa0], context)?;
         let user = fields
-            .get_implicit_default([0x81], Asn1Boolean::from(false))?
+            .field_implicit_default([0x81], Asn1Boolean::from(false), context)?
             .is_true();
         let ca = fields
-            .get_implicit_default([0x82], Asn1Boolean::from(false))?
+            .field_implicit_default([0x82], Asn1Boolean::from(false), context)?
             .is_true();
-        let reasons = fields.get_implicit_opt::<ReasonFlags>([0x83])?;
+        let reasons = fields.field_implicit_opt::<ReasonFlags>([0x83], context)?;
         let indirect = fields
-            .get_implicit_default([0x84], Asn1Boolean::from(false))?
+            .field_implicit_default([0x84], Asn1Boolean::from(false), context)?
             .is_true();
         let attribute = fields
-            .get_implicit_default([0x85], Asn1Boolean::from(false))?
+            .field_implicit_default([0x85], Asn1Boolean::from(false), context)?
             .is_true();
-        fields.end()?;
-        Ok((
-            element.total_len(),
-            Self::new(point, user, ca, reasons, indirect, attribute)?,
-        ))
+        fields.finish()?;
+        Self::new(point, user, ca, reasons, indirect, attribute)
     }
 }
 
 impl EncodeContent for IssuingDistributionPoint {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.distribution_point
             .as_ref()
             .map_or(0, |v| Explicit::new(&[0xa0], v).encoded_len(rules))
@@ -147,37 +146,38 @@ impl EncodeContent for IssuingDistributionPoint {
             ]
             .into_iter()
             .filter(|v| *v)
-            .count()
+            .count() as u64
                 * Implicit::new(&[0x81], &Asn1Boolean::from(true)).encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(value) = &self.distribution_point {
-            at += Explicit::new(&[0xa0], value).encode(rules, &mut out[at..])?;
+            Explicit::new(&[0xa0], value).encode_to_writer(rules, out)?;
         }
         for (tag, present) in [
             (0x81, self.only_contains_user_certs),
             (0x82, self.only_contains_ca_certs),
         ] {
             if present {
-                at += Implicit::new(&[tag], &Asn1Boolean::from(true))
-                    .encode(rules, &mut out[at..])?;
+                Implicit::new(&[tag], &Asn1Boolean::from(true)).encode_to_writer(rules, out)?;
             }
         }
         if let Some(value) = &self.only_some_reasons {
-            at += Implicit::new(&[0x83], value).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x83], value).encode_to_writer(rules, out)?;
         }
         for (tag, present) in [
             (0x84, self.indirect_crl),
             (0x85, self.only_contains_attribute_certs),
         ] {
             if present {
-                at += Implicit::new(&[tag], &Asn1Boolean::from(true))
-                    .encode(rules, &mut out[at..])?;
+                Implicit::new(&[tag], &Asn1Boolean::from(true)).encode_to_writer(rules, out)?;
             }
         }
-        Ok(at)
+        Ok(())
     }
 }
 
@@ -190,18 +190,24 @@ impl Tagged for IssuingDistributionPoint {
 impl EncodeTagged for IssuingDistributionPoint {}
 
 impl Encode for IssuingDistributionPoint {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -265,16 +271,18 @@ mod tests {
             (true, true, true),
         ] {
             assert_eq!(
-                IssuingDistributionPoint::new(None, user, ca, None, false, attribute),
-                Err(Asn1Error::MalformedValue)
+                failure(IssuingDistributionPoint::new(
+                    None, user, ca, None, false, attribute
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
         assert_eq!(
-            IssuingDistributionPoint::decode_der(
+            failure(IssuingDistributionPoint::decode_der(
                 b"\x30\x06\x81\x01\xff\x85\x01\xff",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::MalformedValue),
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue)),
         );
     }
 
@@ -294,8 +302,11 @@ mod tests {
                 value
             );
             assert_eq!(
-                IssuingDistributionPoint::decode_der(&wire, &DecodingOptions::default()),
-                Err(Asn1Error::NotDer)
+                failure(IssuingDistributionPoint::decode_der(
+                    &wire,
+                    &DecodingOptions::default()
+                )),
+                Err(Failure::Asn1(Asn1Error::NotDer))
             );
         }
     }
@@ -303,18 +314,24 @@ mod tests {
     #[test]
     fn missing_choice_wrappers_and_repeated_or_unordered_fields_are_rejected() {
         for (wire, error) in [
-            (&b"\x30\x05\xa0\x03\x82\x01a"[..], Asn1Error::UnexpectedTag),
+            (
+                &b"\x30\x05\xa0\x03\x82\x01a"[..],
+                Failure::Asn1(Asn1Error::UnexpectedTag),
+            ),
             (
                 &b"\x30\x06\x84\x01\xff\x84\x01\xff"[..],
-                Asn1Error::TrailingData,
+                Failure::Kind(ErrorKind::InvalidData),
             ),
             (
                 &b"\x30\x06\x84\x01\xff\x81\x01\xff"[..],
-                Asn1Error::TrailingData,
+                Failure::Kind(ErrorKind::InvalidData),
             ),
         ] {
             assert_eq!(
-                IssuingDistributionPoint::decode_der(wire, &DecodingOptions::default()),
+                failure(IssuingDistributionPoint::decode_der(
+                    wire,
+                    &DecodingOptions::default()
+                )),
                 Err(error)
             );
         }

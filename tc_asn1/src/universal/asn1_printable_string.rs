@@ -1,23 +1,12 @@
-//! X.680 §41 `PrintableString`, universal tag 19.
-//!
-//! Letters, digits, space and the eleven marks `' ( ) + , - . / : = ?`
-//! (X.680 §41.4); notably no `@`, `&`, `*` or `_`. The character set
-//! X.500 names were designed around, hence the preferred form of a
-//! DirectoryString when the text fits.
-//!
-//! One octet per character, so the contents are ASCII and the type is a
-//! subset of [`Asn1Ia5String`](crate::Asn1Ia5String) in what it accepts.
-//! Every rule set writes it the same way; the constructed form BER allows
-//! and CER requires over 1000 octets is
-//! [`Asn1Constructed`](crate::Asn1Constructed) with tag `0x33`.
+use super::cer_common::check_cer_primitive;
+use std::io::{self, Read, Write};
 
-use alloc::string::String;
-
-use super::cer_common::too_long_for_cer;
-use crate::traits::encode::default_encode;
+use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
+use crate::traits::encode_tagged::default_encode_tagged_to_writer;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 fn is_printable(byte: u8) -> bool {
@@ -33,7 +22,7 @@ fn is_printable(byte: u8) -> bool {
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Asn1PrintableString, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1PrintableString, Decode, DecodingOptions, Encode, EncodingOptions};
 ///
 /// let text = Asn1PrintableString::new("Example Corp.")?;
 /// let der = text.encode_to_vec(&EncodingOptions::DER)?;
@@ -43,8 +32,8 @@ fn is_printable(byte: u8) -> bool {
 /// assert_eq!(back.as_str(), "Example Corp.");
 ///
 /// // `@` is not printable: an email address needs IA5String.
-/// assert!(matches!(Asn1PrintableString::new("user@example.com"), Err(Asn1Error::MalformedValue)));
-/// # Ok::<(), Asn1Error>(())
+/// assert!(Asn1PrintableString::new("user@example.com").is_err());
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1PrintableString {
@@ -57,9 +46,9 @@ impl Asn1PrintableString {
 
     /// Rejects any character outside the X.680 §41.4 set: letters, digits,
     /// space and `' ( ) + , - . / : = ?`.
-    pub fn new(text: &str) -> Result<Self, Asn1Error> {
+    pub fn new(text: &str) -> io::Result<Self> {
         if !text.bytes().all(is_printable) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             text: String::from(text),
@@ -72,40 +61,28 @@ impl Asn1PrintableString {
     }
 }
 
-impl core::fmt::Display for Asn1PrintableString {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl std::fmt::Display for Asn1PrintableString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.text)
     }
 }
 
-impl DecodeInner for Asn1PrintableString {
-    fn decode_inner(
-        buff: &[u8],
-        context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        // Only the primitive form; the constructed form is Asn1Constructed with tag 0x33.
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
-    }
-}
-
-impl Decode for Asn1PrintableString {}
-impl Tagged for Asn1PrintableString {
-    const TAG: &'static [u8] = Self::TAG;
-}
-
 impl DecodeContent for Asn1PrintableString {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
+    fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         if !value.iter().all(|b| is_printable(*b)) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
-        // The character set is a subset of ASCII, hence valid UTF-8.
-        let text = core::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
+        // The character set is a subset of ASCII, so always valid UTF-8
+        let text = std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
         Ok(Self {
             text: String::from(text),
         })
@@ -113,59 +90,47 @@ impl DecodeContent for Asn1PrintableString {
 }
 
 impl EncodeContent for Asn1PrintableString {
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        self.text.len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(self.text.as_bytes())
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..self.text.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out.copy_from_slice(self.text.as_bytes());
-        Ok(self.text.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.text.len() as u64
     }
 }
 
 impl EncodeTagged for Asn1PrintableString {
-    fn encode_tagged(
+    fn encode_tagged_to_writer<W: Write>(
         &self,
         tag: &[u8],
         rules: &EncodingOptions,
-        out: &mut [u8],
-    ) -> Result<usize, Asn1Error> {
-        if too_long_for_cer(self.text.len(), rules) {
-            return Err(Asn1Error::PrimitiveTooLong);
-        }
-        default_encode(self, tag, rules, out)
-    }
-}
-
-impl Encode for Asn1PrintableString {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.encoded_len_tagged(Self::TAG, rules)
-    }
-
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        check_cer_primitive(self.text.len(), rules)?;
+        default_encode_tagged_to_writer(self, tag, rules, out)
     }
 }
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1PrintableString {
-    /// Wipes the text and leaves the string empty.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         crate::wipe::wipe_string(&mut self.text);
     }
 }
 
+super::universal_type!(Asn1PrintableString);
+
 #[cfg(test)]
 mod tests {
-    use alloc::string::{String, ToString};
+    use crate::asn1_error::asn1_result;
 
     use super::Asn1PrintableString;
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn options() -> DecodingOptions {
         DecodingOptions::default()
@@ -179,16 +144,16 @@ mod tests {
         for text in ["a@b", "x_y", "*", "café", "tab\t"] {
             assert!(
                 matches!(
-                    Asn1PrintableString::new(text),
+                    asn1_result(Asn1PrintableString::new(text)),
                     Err(Asn1Error::MalformedValue)
                 ),
                 "{text:?}"
             );
-            let mut wire = alloc::vec![0x13, text.len() as u8];
+            let mut wire = std::vec![0x13, text.len() as u8];
             wire.extend_from_slice(text.as_bytes());
             assert!(
                 matches!(
-                    Asn1PrintableString::decode(&wire, &options()),
+                    asn1_result(Asn1PrintableString::decode(&wire, &options())),
                     Err(Asn1Error::MalformedValue)
                 ),
                 "{text:?}"
@@ -218,17 +183,20 @@ mod tests {
     #[test]
     fn the_constructed_form_and_other_tags_are_unexpected_and_cer_limits_the_length() {
         assert!(matches!(
-            Asn1PrintableString::decode(&[0x33, 0x02, 0x13, 0x00], &options()),
+            asn1_result(Asn1PrintableString::decode(
+                &[0x33, 0x02, 0x13, 0x00],
+                &options()
+            )),
             Err(Asn1Error::UnexpectedTag)
         ));
         assert!(matches!(
-            Asn1PrintableString::decode(&[0x04, 0x01, 0x31], &options()),
+            asn1_result(Asn1PrintableString::decode(&[0x04, 0x01, 0x31], &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
         let long =
-            Asn1PrintableString::new(&String::from_utf8(alloc::vec![b'1'; 1001]).unwrap()).unwrap();
+            Asn1PrintableString::new(&String::from_utf8(std::vec![b'1'; 1001]).unwrap()).unwrap();
         assert!(matches!(
-            long.encode_to_vec(&EncodingOptions::CER),
+            asn1_result(long.encode_to_vec(&EncodingOptions::CER)),
             Err(Asn1Error::PrimitiveTooLong)
         ));
         assert!(long.encode_to_vec(&EncodingOptions::DER).is_ok());

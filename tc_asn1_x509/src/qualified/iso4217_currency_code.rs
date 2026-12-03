@@ -9,10 +9,12 @@
 //! Both constraints are checked when building and when decoding. Bouncy
 //! Castle accepts alphabetic codes shorter than three characters; this type
 //! follows the module and does not.
+use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Integer, Asn1PrintableString, Asn1Ref, Decode, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Error, Asn1Integer, Asn1PrintableString, Asn1Reader, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
 const NUMERIC_MIN: u16 = 1;
@@ -34,7 +36,7 @@ enum Code {
 /// assert_eq!(euro.as_alphabetic(), Some("EUR"));
 /// assert_eq!(euro.encode_to_vec(&EncodingOptions::DER)?, b"\x13\x03EUR");
 /// assert!(Iso4217CurrencyCode::numeric(1000).is_err());
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Iso4217CurrencyCode(Code);
@@ -42,26 +44,26 @@ pub struct Iso4217CurrencyCode(Code);
 impl Iso4217CurrencyCode {
     /// An alphabetic code; anything but three PrintableString characters is
     /// `MalformedValue`.
-    pub fn alphabetic(code: &str) -> Result<Self, Asn1Error> {
+    pub fn alphabetic(code: &str) -> io::Result<Self> {
         Self::from_alphabetic(Asn1PrintableString::new(code)?)
     }
 
     /// A numeric code; outside 1..=999 is `MalformedValue`.
-    pub fn numeric(code: u16) -> Result<Self, Asn1Error> {
+    pub fn numeric(code: u16) -> io::Result<Self> {
         if !(NUMERIC_MIN..=NUMERIC_MAX).contains(&code) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self(Code::Numeric(code.into())))
     }
 
-    fn from_alphabetic(code: Asn1PrintableString) -> Result<Self, Asn1Error> {
+    fn from_alphabetic(code: Asn1PrintableString) -> io::Result<Self> {
         if code.as_str().len() != 3 {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self(Code::Alphabetic(code)))
     }
 
-    fn from_numeric(code: &Asn1Integer) -> Result<Self, Asn1Error> {
+    fn from_numeric(code: &Asn1Integer) -> io::Result<Self> {
         let code = u16::try_from(code).map_err(|_| Asn1Error::MalformedValue)?;
         Self::numeric(code)
     }
@@ -85,19 +87,19 @@ impl Iso4217CurrencyCode {
 }
 
 impl DecodeInner for Iso4217CurrencyCode {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let tag = Asn1Ref::parse(buff, context)?.tag();
+    ) -> io::Result<Self> {
+        let tag = reader.tag();
         if tag == Asn1PrintableString::TAG {
-            let (used, code) = Asn1PrintableString::decode_inner(buff, context)?;
-            Ok((used, Self::from_alphabetic(code)?))
+            let code = Asn1PrintableString::decode_inner_from_reader(reader, context)?;
+            Ok(Self::from_alphabetic(code)?)
         } else if tag == Asn1Integer::TAG {
-            let (used, code) = Asn1Integer::decode_inner(buff, context)?;
-            Ok((used, Self::from_numeric(&code)?))
+            let code = Asn1Integer::decode_inner_from_reader(reader, context)?;
+            Ok(Self::from_numeric(&code)?)
         } else {
-            Err(Asn1Error::UnexpectedTag)
+            Err(Asn1Error::UnexpectedTag.into())
         }
     }
 }
@@ -105,17 +107,21 @@ impl DecodeInner for Iso4217CurrencyCode {
 impl Decode for Iso4217CurrencyCode {}
 
 impl EncodeContent for Iso4217CurrencyCode {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match &self.0 {
             Code::Alphabetic(code) => code.content_len(rules),
             Code::Numeric(code) => code.content_len(rules),
         }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match &self.0 {
-            Code::Alphabetic(code) => code.encode_content(rules, out),
-            Code::Numeric(code) => code.encode_content(rules, out),
+            Code::Alphabetic(code) => code.encode_content_to_writer(rules, out),
+            Code::Numeric(code) => code.encode_content_to_writer(rules, out),
         }
     }
 }
@@ -124,23 +130,28 @@ impl EncodeTagged for Iso4217CurrencyCode {}
 
 // Each alternative writes its own tag.
 impl Encode for Iso4217CurrencyCode {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match &self.0 {
             Code::Alphabetic(code) => code.encoded_len(rules),
             Code::Numeric(code) => code.encoded_len(rules),
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match &self.0 {
-            Code::Alphabetic(code) => code.encode(rules, out),
-            Code::Numeric(code) => code.encode(rules, out),
+            Code::Alphabetic(code) => code.encode_to_writer(rules, out),
+            Code::Numeric(code) => code.encode_to_writer(rules, out),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::Iso4217CurrencyCode;
@@ -163,14 +174,14 @@ mod tests {
     fn codes_outside_the_constraints_are_rejected_when_built() {
         for text in ["", "EU", "EURO"] {
             assert_eq!(
-                Iso4217CurrencyCode::alphabetic(text),
-                Err(Asn1Error::MalformedValue)
+                failure(Iso4217CurrencyCode::alphabetic(text)),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             );
         }
         assert!(Iso4217CurrencyCode::alphabetic("E@R").is_err());
         assert_eq!(
-            Iso4217CurrencyCode::numeric(0),
-            Err(Asn1Error::MalformedValue)
+            failure(Iso4217CurrencyCode::numeric(0)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         assert!(Iso4217CurrencyCode::numeric(1).is_ok());
         assert!(Iso4217CurrencyCode::numeric(999).is_ok());
@@ -185,14 +196,14 @@ mod tests {
             b"\x02\x01\xff",
         ] {
             assert_eq!(
-                Iso4217CurrencyCode::decode_der(wire, &options()),
-                Err(Asn1Error::MalformedValue),
+                failure(Iso4217CurrencyCode::decode_der(wire, &options())),
+                Err(Failure::Asn1(Asn1Error::MalformedValue)),
                 "{wire:02x?}"
             );
         }
         assert_eq!(
-            Iso4217CurrencyCode::decode_der(b"\x0c\x03EUR", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(Iso4217CurrencyCode::decode_der(b"\x0c\x03EUR", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         );
     }
 }

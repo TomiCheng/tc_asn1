@@ -5,12 +5,13 @@
 //!     policyQualifierId OBJECT IDENTIFIER,
 //!     qualifier         ANY DEFINED BY policyQualifierId }
 //! ```
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Ref, Decode, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, NamedOid, Tagged, tag,
+    Asn1Error, Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, NamedOid, Tagged, tag,
 };
 
 use crate::ext::UserNotice;
@@ -47,7 +48,7 @@ impl UnknownPolicyQualifier {
 /// let qualifier = PolicyQualifierInfo::cps("https://example.com/cps")?;
 /// let der = qualifier.encode_to_vec(&EncodingOptions::DER)?;
 /// assert_eq!(PolicyQualifierInfo::decode_der(&der, &DecodingOptions::default())?.1, qualifier);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 #[non_exhaustive]
@@ -75,19 +76,16 @@ impl PolicyQualifierInfo {
     );
 
     /// Creates a CPS pointer. Non-IA5 characters return `MalformedValue`.
-    pub fn cps(uri: &str) -> Result<Self, Asn1Error> {
+    pub fn cps(uri: &str) -> io::Result<Self> {
         Ok(Self::Cps(Asn1Ia5String::new(uri)?))
     }
 
     /// Preserves an unknown qualifier. Recognized OIDs return `MalformedValue`;
     /// use their typed variants instead.
-    pub fn other(
-        qualifier_id: impl Into<Asn1Oid>,
-        qualifier: Asn1Object,
-    ) -> Result<Self, Asn1Error> {
+    pub fn other(qualifier_id: impl Into<Asn1Oid>, qualifier: Asn1Object) -> io::Result<Self> {
         let qualifier_id = qualifier_id.into();
         if Self::CPS == qualifier_id || Self::UNOTICE == qualifier_id {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self::Other(UnknownPolicyQualifier {
             qualifier_id,
@@ -116,27 +114,27 @@ impl fmt::Display for PolicyQualifierInfo {
 }
 
 impl DecodeInner for PolicyQualifierInfo {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let oid = fields.get::<Asn1Oid>()?;
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let oid = fields.field::<Asn1Oid>(context)?;
         let value = if Self::CPS == oid {
-            Self::Cps(fields.get::<Asn1Ia5String>()?)
+            Self::Cps(fields.field::<Asn1Ia5String>(context)?)
         } else if Self::UNOTICE == oid {
-            Self::UserNotice(fields.get::<UserNotice>()?)
+            Self::UserNotice(fields.field::<UserNotice>(context)?)
         } else {
-            Self::other(oid, fields.get::<Asn1Object>()?)?
+            Self::other(oid, fields.field::<Asn1Object>(context)?)?
         };
-        fields.end()?;
-        Ok((element.total_len(), value))
+        fields.finish()?;
+        Ok(value)
     }
 }
 
 impl EncodeContent for PolicyQualifierInfo {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.qualifier_id().encoded_len(rules)
             + match self {
                 Self::Cps(v) => v.encoded_len(rules),
@@ -145,14 +143,17 @@ impl EncodeContent for PolicyQualifierInfo {
             }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let at = self.qualifier_id().encode(rules, out)?;
-        Ok(at
-            + match self {
-                Self::Cps(v) => v.encode(rules, &mut out[at..])?,
-                Self::UserNotice(v) => v.encode(rules, &mut out[at..])?,
-                Self::Other(v) => v.qualifier.encode(rules, &mut out[at..])?,
-            })
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.qualifier_id().encode_to_writer(rules, out)?;
+        match self {
+            Self::Cps(v) => v.encode_to_writer(rules, out),
+            Self::UserNotice(v) => v.encode_to_writer(rules, out),
+            Self::Other(v) => v.qualifier.encode_to_writer(rules, out),
+        }
     }
 }
 
@@ -165,12 +166,16 @@ impl Tagged for PolicyQualifierInfo {
 impl EncodeTagged for PolicyQualifierInfo {}
 
 impl Encode for PolicyQualifierInfo {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
@@ -178,6 +183,7 @@ impl Encode for PolicyQualifierInfo {
 mod tests {
     use super::PolicyQualifierInfo;
     use crate::ext::UserNotice;
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{
         Asn1Error, Asn1Integer, Asn1Object, Asn1Oid, Decode, DecodingOptions, Encode,
         EncodingOptions,
@@ -216,19 +222,25 @@ mod tests {
             b"\x30\x0d\x06\x08\x2b\x06\x01\x05\x05\x07\x02\x02\x16\x01x",
         ] {
             assert!(matches!(
-                PolicyQualifierInfo::decode(wire, &DecodingOptions::default()),
-                Err(Asn1Error::UnexpectedTag)
+                failure(PolicyQualifierInfo::decode(
+                    wire,
+                    &DecodingOptions::default()
+                )),
+                Err(Failure::Asn1(Asn1Error::UnexpectedTag))
             ));
         }
         for oid in [PolicyQualifierInfo::CPS, PolicyQualifierInfo::UNOTICE] {
             assert!(matches!(
-                PolicyQualifierInfo::other(oid, Asn1Object::from(Asn1Integer::from(1))),
-                Err(Asn1Error::MalformedValue)
+                failure(PolicyQualifierInfo::other(
+                    oid,
+                    Asn1Object::from(Asn1Integer::from(1))
+                )),
+                Err(Failure::Asn1(Asn1Error::MalformedValue))
             ));
         }
         assert!(matches!(
-            PolicyQualifierInfo::cps("界"),
-            Err(Asn1Error::MalformedValue)
+            failure(PolicyQualifierInfo::cps("界")),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 }

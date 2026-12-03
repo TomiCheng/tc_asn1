@@ -5,13 +5,13 @@
 //! ```
 //!
 //! Attribute OIDs may repeat. Values are preserved without interpreting their OIDs.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-use core::fmt;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Decode, DecodeContent, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use tc_asn1_x500::Attribute;
@@ -29,7 +29,7 @@ use tc_asn1_x500::Attribute;
 ///     vec![Asn1Object::from(Asn1Integer::from(1)).into()])?;
 /// let attributes = SubjectDirectoryAttributes::new(vec![attribute])?;
 /// assert_eq!(attributes.attributes().len(), 1);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SubjectDirectoryAttributes {
@@ -38,9 +38,9 @@ pub struct SubjectDirectoryAttributes {
 
 impl SubjectDirectoryAttributes {
     /// Creates a list. An empty list returns [`Asn1Error::MalformedValue`].
-    pub fn new(attributes: Vec<Attribute>) -> Result<Self, Asn1Error> {
+    pub fn new(attributes: Vec<Attribute>) -> io::Result<Self> {
         if attributes.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             attributes: Asn1SequenceOf::new(attributes),
@@ -67,20 +67,23 @@ impl fmt::Display for SubjectDirectoryAttributes {
 }
 
 impl DecodeContent for SubjectDirectoryAttributes {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let attributes = Asn1SequenceOf::<Attribute>::decode_content(value, context)?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let attributes = Asn1SequenceOf::<Attribute>::decode_content_from_reader(reader, context)?;
         Self::new(attributes.into_elements())
     }
 }
 
 impl DecodeInner for SubjectDirectoryAttributes {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
@@ -91,30 +94,38 @@ impl Tagged for SubjectDirectoryAttributes {
 }
 
 impl EncodeContent for SubjectDirectoryAttributes {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.attributes.content_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.attributes.encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.attributes.encode_content_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for SubjectDirectoryAttributes {}
 
 impl Encode for SubjectDirectoryAttributes {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
@@ -136,24 +147,33 @@ mod tests {
     #[test]
     fn empty_lists_wrong_containers_and_non_attribute_members_are_rejected() {
         assert!(matches!(
-            SubjectDirectoryAttributes::decode(b"\x30\x00", &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(SubjectDirectoryAttributes::decode(
+                b"\x30\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            SubjectDirectoryAttributes::decode(b"\x31\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(SubjectDirectoryAttributes::decode(
+                b"\x31\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            SubjectDirectoryAttributes::decode(b"\x30\x02\x05\x00", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(SubjectDirectoryAttributes::decode(
+                b"\x30\x02\x05\x00",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
     #[test]
     fn subject_directory_attributes_cannot_be_empty() {
         assert!(matches!(
-            SubjectDirectoryAttributes::new(vec![]),
-            Err(Asn1Error::MalformedValue)
+            failure(SubjectDirectoryAttributes::new(vec![])),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 }

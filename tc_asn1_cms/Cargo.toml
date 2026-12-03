@@ -1,0 +1,18 @@
+[package]
+name = "tc_asn1_cms"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CMS (RFC 5652) structures and streaming readers and writers on top of tc_asn1."
+readme = "README.md"
+documentation = "https://docs.rs/tc_asn1_cms"
+keywords = ["cms", "pkcs7", "asn1", "rfc5652", "der"]
+categories = ["encoding", "parser-implementations", "cryptography"]
+include = ["src/**", "tests/**", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+tc_asn1 = { version = "0.3.0", path = "../tc_asn1" }
+tc_asn1_x500 = { version = "0.3.0", path = "../tc_asn1_x500" }
+tc_asn1_x509 = { version = "0.3.0", path = "../tc_asn1_x509" }

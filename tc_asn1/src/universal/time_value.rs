@@ -1,9 +1,6 @@
-//! Validation of the TIME value notation and X.690 §11.9 normalization; no
-//! time-zone database and no date arithmetic.
 use super::date_time::days_in_month;
-use crate::Asn1Error;
-use alloc::{format, string::String, vec::Vec};
-type Result<T> = core::result::Result<T, Asn1Error>;
+use crate::asn1_error::Asn1Error;
+type Result<T> = std::result::Result<T, Asn1Error>;
 fn require(ok: bool) -> Result<()> {
     if ok {
         Ok(())
@@ -28,8 +25,7 @@ fn fraction(s: &str) -> Result<(&str, usize)> {
     }
 }
 
-// Date forms: C, Y, YM, YMD, YD, YW, YWD. The year class and precision are also
-// used to check that interval endpoints agree.
+// Date forms: C, Y, YM, YMD, YD, YW, YWD; the year class and precision also check that both ends of an interval agree
 fn date(s: &str) -> Result<(u8, usize)> {
     require(s.is_ascii())?;
     let negative = s.starts_with('-');

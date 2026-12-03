@@ -1,27 +1,14 @@
-//! X.690 §8.5 REAL, universal tag 9: binary and decimal finite values kept
-//! exactly, plus the infinities, NaN and the signed zeros.
-//!
-//! A binary value is `S × N × 2^E` with the first octet giving the sign,
-//! base, scaling factor and exponent length, then the exponent and the
-//! mantissa; DER (§11.3.1) fixes base 2, no scaling and an odd mantissa. A
-//! decimal value is an ISO 6093 number in text, which DER normalizes to
-//! NR3 form (`123.E+0`). Zero is empty contents, `-0` is `43`, and the
-//! infinities and NaN are `40`, `41` and `42`.
-//!
-//! The value stores the canonical DER contents; there is no arithmetic and no
-//! big-integer crate. Finite values are not limited to f64 precision; binary
-//! exponents respect the wire format's 255-octet limit. All parsing,
-//! normalization and conversion is variable time and only for public values.
-
-use alloc::{vec, vec::Vec};
-
 use super::{
     integer_octets::validate_integer_octets,
     real_number::{Exponent, Magnitude},
 };
+use std::io::{self, Read, Write};
+
+use crate::asn1_error::Asn1Error;
+use crate::traits::decode_content::read_primitive_contents;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// A REAL, kept as its canonical DER contents in the base it was given.
@@ -34,7 +21,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Asn1Real, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1Real, Decode, DecodingOptions, Encode, EncodingOptions};
 ///
 /// let der = EncodingOptions::DER;
 ///
@@ -47,8 +34,8 @@ use crate::{
 /// let (_, back) = Asn1Real::decode(&[0x09, 0x03, 0x80, 0xFF, 0x01], &DecodingOptions::default())?;
 /// assert_eq!(f64::try_from(&back)?, 0.5);
 /// let tenth = Asn1Real::from_decimal_parts(false, "1", "-1")?;   // 0.1 in decimal
-/// assert!(matches!(f64::try_from(&tenth), Err(Asn1Error::InexactValue)));
-/// # Ok::<(), Asn1Error>(())
+/// assert!(f64::try_from(&tenth).is_err());
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Real {
@@ -63,31 +50,23 @@ impl Asn1Real {
     /// magnitude and the exponent a two's-complement one; normalized so
     /// that the mantissa is odd. A zero mantissa is zero of that sign; an
     /// exponent that ends up over 255 octets is `LengthOverflow`.
-    pub fn from_binary_parts(
-        negative: bool,
-        mantissa: &[u8],
-        exponent: &[u8],
-    ) -> Result<Self, Asn1Error> {
+    pub fn from_binary_parts(negative: bool, mantissa: &[u8], exponent: &[u8]) -> io::Result<Self> {
         binary(negative, mantissa, Exponent::binary(exponent)?)
     }
 
     /// `±mantissa × 10^exponent`, both as decimal digit strings, the
     /// exponent with an optional sign; normalized so that the mantissa has
     /// no trailing zeros. Anything but digits is `MalformedValue`.
-    pub fn from_decimal_parts(
-        negative: bool,
-        mantissa: &str,
-        exponent: &str,
-    ) -> Result<Self, Asn1Error> {
+    pub fn from_decimal_parts(negative: bool, mantissa: &str, exponent: &str) -> io::Result<Self> {
         decimal(negative, mantissa.as_bytes(), Exponent::decimal(exponent)?)
     }
 
     /// From content octets that are already canonical; any other valid
     /// form is `MalformedValue` here and accepted only by BER decoding.
-    pub fn from_der_bytes(contents: &[u8]) -> Result<Self, Asn1Error> {
+    pub fn from_der_bytes(contents: &[u8]) -> io::Result<Self> {
         let value = decode(contents)?;
         if value.contents != contents {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(value)
     }
@@ -103,7 +82,7 @@ fn zero(negative: bool) -> Asn1Real {
     }
 }
 
-fn binary(negative: bool, mantissa: &[u8], mut exponent: Exponent) -> Result<Asn1Real, Asn1Error> {
+fn binary(negative: bool, mantissa: &[u8], mut exponent: Exponent) -> io::Result<Asn1Real> {
     let start = mantissa
         .iter()
         .position(|b| *b != 0)
@@ -137,7 +116,7 @@ fn binary(negative: bool, mantissa: &[u8], mut exponent: Exponent) -> Result<Asn
     }
     let exp = exponent.binary_bytes();
     if exp.len() > 255 {
-        return Err(Asn1Error::LengthOverflow);
+        return Err(Asn1Error::LengthOverflow.into());
     }
     let format = if exp.len() <= 3 {
         exp.len() as u8 - 1
@@ -153,9 +132,9 @@ fn binary(negative: bool, mantissa: &[u8], mut exponent: Exponent) -> Result<Asn
     Ok(Asn1Real { contents })
 }
 
-fn decimal(negative: bool, digits: &[u8], mut exponent: Exponent) -> Result<Asn1Real, Asn1Error> {
+fn decimal(negative: bool, digits: &[u8], mut exponent: Exponent) -> io::Result<Asn1Real> {
     if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
-        return Err(Asn1Error::MalformedValue);
+        return Err(Asn1Error::MalformedValue.into());
     }
     let start = digits
         .iter()
@@ -184,8 +163,8 @@ fn decimal(negative: bool, digits: &[u8], mut exponent: Exponent) -> Result<Asn1
     Ok(Asn1Real { contents })
 }
 
-fn decimal_parts(contents: &[u8]) -> Result<(bool, Vec<u8>, Exponent), Asn1Error> {
-    let text = core::str::from_utf8(&contents[1..])
+fn decimal_parts(contents: &[u8]) -> io::Result<(bool, Vec<u8>, Exponent)> {
+    let text = std::str::from_utf8(&contents[1..])
         .map_err(|_| Asn1Error::MalformedValue)?
         .trim_start_matches(' ');
     let (negative, text) = if let Some(rest) = text.strip_prefix('-') {
@@ -198,7 +177,7 @@ fn decimal_parts(contents: &[u8]) -> Result<(bool, Vec<u8>, Exponent), Asn1Error
         3 => text
             .split_once(['E', 'e'])
             .ok_or(Asn1Error::MalformedValue)?,
-        _ => return Err(Asn1Error::MalformedValue),
+        _ => return Err(Asn1Error::MalformedValue.into()),
     };
     if contents[0] == 3
         && exp
@@ -207,7 +186,7 @@ fn decimal_parts(contents: &[u8]) -> Result<(bool, Vec<u8>, Exponent), Asn1Error
             .all(|b| b == b'0')
         && !exp.starts_with('+')
     {
-        return Err(Asn1Error::MalformedValue);
+        return Err(Asn1Error::MalformedValue.into());
     }
     let mut exponent = Exponent::decimal(exp)?;
     let mut digits = Vec::new();
@@ -215,7 +194,7 @@ fn decimal_parts(contents: &[u8]) -> Result<(bool, Vec<u8>, Exponent), Asn1Error
     for b in number.bytes() {
         if b == b'.' || b == b',' {
             if fractional.is_some() || contents[0] == 1 {
-                return Err(Asn1Error::MalformedValue);
+                return Err(Asn1Error::MalformedValue.into());
             }
             fractional = Some(0_usize);
         } else if b.is_ascii_digit() {
@@ -224,23 +203,23 @@ fn decimal_parts(contents: &[u8]) -> Result<(bool, Vec<u8>, Exponent), Asn1Error
                 *n += 1;
             }
         } else {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
     }
     if contents[0] != 1 && fractional.is_none() {
-        return Err(Asn1Error::MalformedValue);
+        return Err(Asn1Error::MalformedValue.into());
     }
     exponent.adjust(true, fractional.unwrap_or(0));
     Ok((negative, digits, exponent))
 }
 
-fn binary_parts(contents: &[u8]) -> Result<(bool, &[u8], Exponent), Asn1Error> {
+fn binary_parts(contents: &[u8]) -> io::Result<(bool, &[u8], Exponent)> {
     let first = contents[0];
     let factor = match (first >> 4) & 3 {
         0 => 1,
         1 => 3,
         2 => 4,
-        _ => return Err(Asn1Error::MalformedValue),
+        _ => return Err(Asn1Error::MalformedValue.into()),
     };
     let (at, len) = if first & 3 == 3 {
         (
@@ -251,7 +230,7 @@ fn binary_parts(contents: &[u8]) -> Result<(bool, &[u8], Exponent), Asn1Error> {
         (1, usize::from(first & 3) + 1)
     };
     if len == 0 || contents.len() <= at + len {
-        return Err(Asn1Error::MalformedValue);
+        return Err(Asn1Error::MalformedValue.into());
     }
     let exp = &contents[at..at + len];
     if first & 3 == 3 {
@@ -263,20 +242,20 @@ fn binary_parts(contents: &[u8]) -> Result<(bool, &[u8], Exponent), Asn1Error> {
     Ok((first & 0x40 != 0, &contents[at + len..], exponent))
 }
 
-fn decode(contents: &[u8]) -> Result<Asn1Real, Asn1Error> {
+fn decode(contents: &[u8]) -> io::Result<Asn1Real> {
     let Some(first) = contents.first() else {
         return Ok(zero(false));
     };
     if *first >= 0x80 {
         let (negative, mantissa, exponent) = binary_parts(contents)?;
         if mantissa.iter().all(|b| *b == 0) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         binary(negative, mantissa, exponent)
     } else if matches!(*first, 1..=3) {
         let (negative, digits, exponent) = decimal_parts(contents)?;
         if digits.iter().all(|b| *b == b'0') {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         decimal(negative, &digits, exponent)
     } else if (0x40..=0x43).contains(first) && contents.len() == 1 {
@@ -284,13 +263,11 @@ fn decode(contents: &[u8]) -> Result<Asn1Real, Asn1Error> {
             contents: contents.to_vec(),
         })
     } else {
-        Err(Asn1Error::MalformedValue)
+        Err(Asn1Error::MalformedValue.into())
     }
 }
 
 impl From<f64> for Asn1Real {
-    /// Exact conversion to a binary REAL; NaN payloads are dropped.
-    /// Variable time: branches on the IEEE fields and trailing zero bits.
     fn from(value: f64) -> Self {
         let bits = value.to_bits();
         let negative = bits >> 63 != 0;
@@ -320,17 +297,17 @@ impl From<f64> for Asn1Real {
     }
 }
 
-fn binary_f64(negative: bool, mantissa: &[u8], exponent: Exponent) -> Result<f64, Asn1Error> {
+fn binary_f64(negative: bool, mantissa: &[u8], exponent: Exponent) -> io::Result<f64> {
     let precision = (mantissa.len() - 1) * 8 + (8 - mantissa[0].leading_zeros()) as usize;
     if precision > 53 {
-        return Err(Asn1Error::InexactValue);
+        return Err(Asn1Error::InexactValue.into());
     }
     let e = exponent.to_i64()?;
     let top = e
         .checked_add(precision as i64 - 1)
         .ok_or(Asn1Error::InexactValue)?;
     if e < -1074 || top > 1023 {
-        return Err(Asn1Error::InexactValue);
+        return Err(Asn1Error::InexactValue.into());
     }
     let n = mantissa.iter().fold(0_u64, |n, b| (n << 8) | u64::from(*b));
     let sign = u64::from(negative) << 63;
@@ -343,10 +320,7 @@ fn binary_f64(negative: bool, mantissa: &[u8], exponent: Exponent) -> Result<f64
 }
 
 impl TryFrom<&Asn1Real> for f64 {
-    type Error = Asn1Error;
-    /// Exact conversion to f64; any rounding, overflow or underflow is
-    /// [`Asn1Error::InexactValue`]. Variable time: branches on the contents
-    /// length, base and representable range.
+    type Error = io::Error;
     fn try_from(value: &Asn1Real) -> Result<Self, Self::Error> {
         let contents = &value.contents;
         match contents.as_slice() {
@@ -358,16 +332,15 @@ impl TryFrom<&Asn1Real> for f64 {
             [3, ..] => {
                 let (negative, digits, exponent) = decimal_parts(contents)?;
                 let e = exponent.to_i64()?;
-                // A normalized mantissa has no trailing zeros; an exact binary64
-                // never needs more than these conservative bounds.
+                // A normalized mantissa has no trailing zeros; an exact binary64 stays within these conservative bounds
                 if !(-1074..=308).contains(&e) || digits.len() > 800 {
-                    return Err(Asn1Error::InexactValue);
+                    return Err(Asn1Error::InexactValue.into());
                 }
                 let mut n = Magnitude::decimal(&digits)?;
                 if e < 0 {
                     for _ in 0..-e {
                         if n.divide(5) != 0 {
-                            return Err(Asn1Error::InexactValue);
+                            return Err(Asn1Error::InexactValue.into());
                         }
                     }
                 } else {
@@ -387,80 +360,58 @@ impl TryFrom<&Asn1Real> for f64 {
         }
     }
 }
-impl DecodeInner for Asn1Real {
-    fn decode_inner(
-        buff: &[u8],
-        context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
-    }
-}
-
-impl Decode for Asn1Real {}
-impl Tagged for Asn1Real {
-    const TAG: &'static [u8] = Self::TAG;
-}
 
 impl DecodeContent for Asn1Real {
-    /// Accepts every BER form of REAL and normalizes it, keeping the original
-    /// base (binary or decimal). Variable time: branches on the contents.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
+    fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         let decoded = decode(value)?;
-        // DER contents are the normalized form (X.690 §11.3), which is what the
-        // value stores: anything else is NotDer.
+        // The DER contents are the normalized form (X.690 §11.3), which is what the value stores; any other form is not DER
         if context.is_der() && decoded.contents != value {
-            return Err(Asn1Error::NotDer);
+            return Err(Asn1Error::NotDer.into());
         }
         Ok(decoded)
     }
 }
 
 impl EncodeContent for Asn1Real {
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        self.contents.len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(&self.contents)
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..self.contents.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out.copy_from_slice(&self.contents);
-        Ok(self.contents.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.contents.len() as u64
     }
 }
 
 impl EncodeTagged for Asn1Real {}
 
-impl Encode for Asn1Real {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.encoded_len_tagged(Self::TAG, rules)
-    }
-
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
-    }
-}
-
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1Real {
-    /// Wipes the octets and leaves the empty contents of zero.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         tc_zeroize::Zeroize::zeroize(&mut self.contents);
     }
 }
 
+super::universal_type!(Asn1Real);
+
 #[cfg(test)]
 mod tests {
     use super::Asn1Real;
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::asn1_error::asn1_result;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn der() -> EncodingOptions {
         EncodingOptions::DER
@@ -512,7 +463,7 @@ mod tests {
             Asn1Real::from_binary_parts(true, &[0x00], &[0x05]).unwrap(),
             Asn1Real::from(-0.0)
         );
-        // 3 × 2^-1 given as 6 × 2^-2
+        // 3 × 2^-1 written as 6 × 2^-2
         assert_eq!(
             Asn1Real::from_binary_parts(false, &[0x06], &[0xFE]).unwrap(),
             Asn1Real::from(1.5)
@@ -530,7 +481,9 @@ mod tests {
         assert_eq!(f64::try_from(&half).unwrap(), -0.5);
 
         assert!(matches!(
-            f64::try_from(&Asn1Real::from_decimal_parts(false, "1", "-1").unwrap()),
+            asn1_result(f64::try_from(
+                &Asn1Real::from_decimal_parts(false, "1", "-1").unwrap()
+            )),
             Err(Asn1Error::InexactValue)
         ));
         assert_eq!(
@@ -538,7 +491,7 @@ mod tests {
             Asn1Real::from(0.0)
         );
         assert!(matches!(
-            Asn1Real::from_decimal_parts(false, "1.5", "0"),
+            asn1_result(Asn1Real::from_decimal_parts(false, "1.5", "0")),
             Err(Asn1Error::MalformedValue)
         ));
     }
@@ -555,11 +508,11 @@ mod tests {
             let (_, value) = Asn1Real::decode(wire, &options()).unwrap();
             assert_eq!(value.as_bytes(), canonical);
             assert!(matches!(
-                Asn1Real::decode_der(wire, &options()),
+                asn1_result(Asn1Real::decode_der(wire, &options())),
                 Err(Asn1Error::NotDer)
             ));
             assert!(matches!(
-                Asn1Real::from_der_bytes(&wire[2..]),
+                asn1_result(Asn1Real::from_der_bytes(&wire[2..])),
                 Err(Asn1Error::MalformedValue)
             ));
         }
@@ -577,14 +530,14 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    Asn1Real::decode(wire, &options()),
+                    asn1_result(Asn1Real::decode(wire, &options())),
                     Err(Asn1Error::MalformedValue)
                 ),
                 "{wire:02X?}"
             );
         }
         assert!(matches!(
-            Asn1Real::decode(&[0x02, 0x01, 0x01], &options()),
+            asn1_result(Asn1Real::decode(&[0x02, 0x01, 0x01], &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }
@@ -592,11 +545,14 @@ mod tests {
     #[test]
     fn a_value_outside_f64_is_inexact_not_wrong() {
         let huge = Asn1Real::from_binary_parts(false, &[0x01], &[0x04, 0x00]).unwrap(); // 2^1024
-        assert!(matches!(f64::try_from(&huge), Err(Asn1Error::InexactValue)));
+        assert!(matches!(
+            asn1_result(f64::try_from(&huge)),
+            Err(Asn1Error::InexactValue)
+        ));
         let precise =
             Asn1Real::from_binary_parts(false, &[0x01, 0, 0, 0, 0, 0, 0, 0x01], &[0x00]).unwrap(); // 57 bits
         assert!(matches!(
-            f64::try_from(&precise),
+            asn1_result(f64::try_from(&precise)),
             Err(Asn1Error::InexactValue)
         ));
     }

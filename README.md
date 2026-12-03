@@ -2,8 +2,8 @@
 
 A Rust workspace for ASN.1. It holds the X.690 codec crate, `tc_asn1`, which
 carries no protocol knowledge of its own, and the crates that build protocol
-structures on it: `tc_asn1_x500` for X.500 names and `tc_asn1_x509` for X.509
-certificates and CRLs. Each crate is
+structures on it: `tc_asn1_x500` for X.500 names, `tc_asn1_x509` for X.509
+certificates and CRLs, and `tc_asn1_cms` for CMS. Each crate is
 published separately and keeps its own README, changelog, and validation
 commands.
 
@@ -15,24 +15,27 @@ commands.
 
 | Crate | Version | Description |
 | --- | --- | --- |
-| [`tc_asn1`](tc_asn1) | [![crates.io](https://img.shields.io/crates/v/tc_asn1.svg)](https://crates.io/crates/tc_asn1) [![docs.rs](https://docs.rs/tc_asn1/badge.svg)](https://docs.rs/tc_asn1) | BER, CER and DER codecs for the ASN.1 universal types, and the traits through which a schema's structures become Rust types with the same encoding and decoding as the built-in ones. Any BER can also be decoded into a tree without a schema. `no_std` + `alloc`, no macros, no I/O unless the `std` feature is on, and no dependencies unless an optional feature is on. |
-| [`tc_asn1_x500`](tc_asn1_x500) | [![crates.io](https://img.shields.io/crates/v/tc_asn1_x500.svg)](https://crates.io/crates/tc_asn1_x500) [![docs.rs](https://docs.rs/tc_asn1_x500/badge.svg)](https://docs.rs/tc_asn1_x500) | X.500 distinguished names as used for the subject and issuer of X.509 certificates: `Name`, its relative distinguished names and attribute type-and-value pairs, the X.520 `DirectoryString`, and constants for the attribute types found in names. Converts to and from RFC 4514 text and compares strictly or with the matching of RFC 5280 §7.1. `no_std` + `alloc`, depends only on `tc_asn1`. |
-| [`tc_asn1_x509`](tc_asn1_x509) | [![crates.io](https://img.shields.io/crates/v/tc_asn1_x509.svg)](https://crates.io/crates/tc_asn1_x509) [![docs.rs](https://docs.rs/tc_asn1_x509/badge.svg)](https://docs.rs/tc_asn1_x509) | X.509 and PKIX structures after Bouncy Castle's `Asn1.X509`: certificates, CRLs, attribute certificates, every RFC 5280 extension value, `GeneralName` and `AlgorithmIdentifier`. Decoded certificates, CRLs and attribute certificates keep their signed octets as received. `no_std` + `alloc`, depends on `tc_asn1` and `tc_asn1_x500`; a default-off `chrono` feature converts `Time`. |
+| [`tc_asn1`](tc_asn1) | [![crates.io](https://img.shields.io/crates/v/tc_asn1.svg)](https://crates.io/crates/tc_asn1) [![docs.rs](https://docs.rs/tc_asn1/badge.svg)](https://docs.rs/tc_asn1) | BER, CER and DER codecs for the ASN.1 universal types, and the traits through which a schema's structures become Rust types with the same encoding and decoding as the built-in ones. Any BER can also be decoded into a tree without a schema. Streaming is the core: values are read and written over `std::io`, and the slice methods are helpers. No macros, and no dependencies unless an optional feature is on. |
+| [`tc_asn1_x500`](tc_asn1_x500) | [![crates.io](https://img.shields.io/crates/v/tc_asn1_x500.svg)](https://crates.io/crates/tc_asn1_x500) [![docs.rs](https://docs.rs/tc_asn1_x500/badge.svg)](https://docs.rs/tc_asn1_x500) | X.500 distinguished names as used for the subject and issuer of X.509 certificates: `Name`, its relative distinguished names and attribute type-and-value pairs, the X.520 `DirectoryString`, and constants for the attribute types found in names. Converts to and from RFC 4514 text and compares strictly or with the matching of RFC 5280 §7.1. Requires `std`, depends only on `tc_asn1`. |
+| [`tc_asn1_x509`](tc_asn1_x509) | [![crates.io](https://img.shields.io/crates/v/tc_asn1_x509.svg)](https://crates.io/crates/tc_asn1_x509) [![docs.rs](https://docs.rs/tc_asn1_x509/badge.svg)](https://docs.rs/tc_asn1_x509) | X.509 and PKIX structures after Bouncy Castle's `Asn1.X509`: certificates, CRLs, attribute certificates, every RFC 5280 extension value, `GeneralName` and `AlgorithmIdentifier`. Decoded certificates, CRLs and attribute certificates keep their signed octets as received. Requires `std`, depends on `tc_asn1` and `tc_asn1_x500`; a default-off `chrono` feature converts `Time`. |
+| [`tc_asn1_cms`](tc_asn1_cms) | [![crates.io](https://img.shields.io/crates/v/tc_asn1_cms.svg)](https://crates.io/crates/tc_asn1_cms) [![docs.rs](https://docs.rs/tc_asn1_cms/badge.svg)](https://docs.rs/tc_asn1_cms) | CMS (RFC 5652) structures after Bouncy Castle's `Asn1.Cms`: `ContentInfo` and every content type, signers, recipients, and the structures of the RFCs that extend CMS, with streaming readers and writers for content too large to hold in memory. Requires `std`, depends on `tc_asn1`, `tc_asn1_x500` and `tc_asn1_x509`. |
 
 `tc_asn1` knows the X.690 rules and nothing of any protocol; the OIDs,
 attribute types and matching rules of X.500 live in `tc_asn1_x500`, which
-depends on nothing but `tc_asn1`, and the structures of X.509 and PKIX in
-`tc_asn1_x509`, built on both.
+depends on nothing but `tc_asn1`, the structures of X.509 and PKIX in
+`tc_asn1_x509`, built on both, and those of CMS in `tc_asn1_cms`, built on
+all three.
 
 ## Requirements
 
-Rust 1.85 or later, edition 2024. Every crate builds without `std` and
-reaches the heap only through the sysroot `alloc` crate. `tc_asn1` has no
+Rust 1.85 or later, edition 2024. All four crates require the standard
+library. `tc_asn1` has no
 dependencies by default; its optional features add one each: `zeroize` adds
 `tc_zeroize` to erase secret octets, `chrono` adds `chrono` for converting
 UTCTime and GeneralizedTime. `tc_asn1_x500` has no features and depends only on
 `tc_asn1`. `tc_asn1_x509` depends on `tc_asn1` and `tc_asn1_x500`; its optional
-`chrono` feature adds `chrono` and turns on `tc_asn1`'s.
+`chrono` feature adds `chrono` and turns on `tc_asn1`'s. `tc_asn1_cms` has no
+features and depends on the other three.
 
 ## Workspace checks
 
@@ -44,8 +47,8 @@ cargo doc --locked --no-deps
 ```
 
 CI additionally runs these on Linux x64, i686 and ARM64, macOS ARM64, and
-Windows x64, checks the `wasm32-unknown-unknown` and `aarch64-unknown-none`
-targets and each crate's dependency tree on them, pins an MSRV job to Rust
+Windows x64, checks the `wasm32-unknown-unknown` target and each crate's
+dependency tree on it, pins an MSRV job to Rust
 1.85.0, and verifies the package archives.
 See [.github/workflows/ci.yml](.github/workflows/ci.yml).
 

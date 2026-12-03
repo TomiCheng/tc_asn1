@@ -9,13 +9,13 @@
 //!
 //! A named-bit BIT STRING: bit 0 is the most significant bit of the octet, and
 //! DER drops the trailing zero bits (X.690 §11.2.2).
-
-use core::fmt;
-use core::ops::{BitOr, BitOrAssign};
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::ops::{BitOr, BitOrAssign};
 
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1BitString, Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode,
+    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 /// What a certificate may be used for, in Netscape's terms. Combine flags with `|`.
@@ -27,7 +27,7 @@ use tc_asn1::{
 /// let cert_type = NetscapeCertType::SSL_CLIENT | NetscapeCertType::SMIME;
 /// assert_eq!(cert_type.to_string(), "sslClient, smime");
 /// assert_eq!(cert_type.encode_to_vec(&EncodingOptions::DER)?, [3, 2, 5, 0xa0]);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
 pub struct NetscapeCertType {
@@ -129,20 +129,20 @@ impl DecodeInner for NetscapeCertType {
     /// Bits past the eighth must be zero. Under DER a trailing zero bit is
     /// `NotDer`, since X.690 §11.2.2 wants it dropped.
     /// Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let (used, bit_string) = Asn1BitString::decode_inner(buff, context)?;
+    ) -> io::Result<Self> {
+        let bit_string = Asn1BitString::decode_inner_from_reader(reader, context)?;
         let bytes = bit_string.as_bytes();
         if bytes.iter().skip(1).any(|byte| *byte != 0) {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         let cert_type = Self::from_bits(bytes.first().copied().unwrap_or(0));
         if context.is_der() && bit_string.bit_len() != cert_type.bit_string().bit_len() {
-            return Err(Asn1Error::NotDer);
+            return Err(Asn1Error::NotDer.into());
         }
-        Ok((used, cert_type))
+        Ok(cert_type)
     }
 }
 
@@ -155,13 +155,17 @@ impl Tagged for NetscapeCertType {
 impl EncodeContent for NetscapeCertType {
     /// Always the shortest form, under every rule set.
     /// Variable time: branches only on the encoding structure.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.bit_string().content_len(rules)
     }
 
     /// Variable time: branches only on the encoding structure.
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.bit_string().encode_content(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.bit_string().encode_content_to_writer(rules, out)
     }
 }
 
@@ -169,18 +173,23 @@ impl EncodeTagged for NetscapeCertType {}
 
 impl Encode for NetscapeCertType {
     /// Variable time: branches only on the encoding structure.
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
     /// Variable time: branches only on the encoding structure.
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::NetscapeCertType;
@@ -226,12 +235,12 @@ mod tests {
         );
         let options = DecodingOptions::default();
         assert_eq!(
-            NetscapeCertType::decode_der(&[3, 2, 0, 0x80], &options),
-            Err(Asn1Error::NotDer)
+            failure(NetscapeCertType::decode_der(&[3, 2, 0, 0x80], &options)),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         );
         assert_eq!(
-            NetscapeCertType::decode(&[3, 3, 0, 0x80, 1], &options),
-            Err(Asn1Error::MalformedValue)
+            failure(NetscapeCertType::decode(&[3, 3, 0, 0x80, 1], &options)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 }

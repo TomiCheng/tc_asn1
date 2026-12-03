@@ -11,14 +11,15 @@
 //! GeneralizedTime; [`Time::new`] picks the alternative by year. Both are to
 //! the second: RFC 5280 §4.1.2.5.2 forbids fractional seconds, so decoding
 //! refuses them and encoding leaves them out.
-
-use core::{cmp::Ordering, fmt};
+use std::io::{self, Read, Write};
+use std::{cmp::Ordering, fmt};
 
 #[cfg(feature = "chrono")]
 use chrono::{DateTime, Datelike, NaiveDate, Timelike, Utc};
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1GeneralizedTime, Asn1Ref, Asn1UtcTime, Decode, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions,
+    Asn1Error, Asn1GeneralizedTime, Asn1Reader, Asn1UtcTime, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions,
 };
 
 /// A CHOICE between the two time types, so it has no single identifier.
@@ -45,7 +46,7 @@ impl Time {
         hour: u8,
         minute: u8,
         second: u8,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if year <= 2049 {
             Asn1UtcTime::new(year, month, day, hour, minute, second).map(Self::UtcTime)
         } else {
@@ -173,7 +174,7 @@ impl From<Time> for DateTime<Utc> {
 
 #[cfg(feature = "chrono")]
 impl TryFrom<DateTime<Utc>> for Time {
-    type Error = Asn1Error;
+    type Error = io::Error;
 
     /// Truncates to the second, the precision `Time` carries, and picks the
     /// alternative as [`Time::new`] does. A leap second becomes `:59`. Years
@@ -193,9 +194,9 @@ impl TryFrom<DateTime<Utc>> for Time {
     ///
     /// let expiry: DateTime<Utc> = validity.not_after().into();
     /// assert_eq!(expiry, Utc.with_ymd_and_hms(2027, 1, 1, 0, 0, 0).unwrap());
-    /// # Ok::<(), tc_asn1::Asn1Error>(())
+    /// # Ok::<(), std::io::Error>(())
     /// ```
-    fn try_from(value: DateTime<Utc>) -> Result<Self, Asn1Error> {
+    fn try_from(value: DateTime<Utc>) -> io::Result<Self> {
         let year = u16::try_from(value.year()).map_err(|_| Asn1Error::MalformedValue)?;
         Self::new(
             year,
@@ -221,22 +222,22 @@ impl DecodeInner for Time {
     /// The identifier selects the alternative. A GeneralizedTime with
     /// fractional seconds is `MalformedValue`, as RFC 5280 §4.1.2.5.2 forbids
     /// them. Variable time: branches only on the tag and the fraction.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        if element.tag() == Asn1UtcTime::TAG {
-            let (used, value) = Asn1UtcTime::decode_inner(buff, context)?;
-            Ok((used, Self::UtcTime(value)))
-        } else if element.tag() == Asn1GeneralizedTime::TAG {
-            let (used, value) = Asn1GeneralizedTime::decode_inner(buff, context)?;
+    ) -> io::Result<Self> {
+        if reader.tag() == Asn1UtcTime::TAG {
+            Ok(Self::UtcTime(Asn1UtcTime::decode_inner_from_reader(
+                reader, context,
+            )?))
+        } else if reader.tag() == Asn1GeneralizedTime::TAG {
+            let value = Asn1GeneralizedTime::decode_inner_from_reader(reader, context)?;
             if value.nanosecond() != 0 {
-                return Err(Asn1Error::MalformedValue);
+                return Err(Asn1Error::MalformedValue.into());
             }
-            Ok((used, Self::GeneralizedTime(value)))
+            Ok(Self::GeneralizedTime(value))
         } else {
-            Err(Asn1Error::UnexpectedTag)
+            Err(Asn1Error::UnexpectedTag.into())
         }
     }
 }
@@ -244,17 +245,21 @@ impl DecodeInner for Time {
 impl Decode for Time {}
 
 impl EncodeContent for Time {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::UtcTime(t) => t.content_len(rules),
             Self::GeneralizedTime(t) => Self::whole(t).content_len(rules),
         }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::UtcTime(t) => t.encode_content(rules, out),
-            Self::GeneralizedTime(t) => Self::whole(t).encode_content(rules, out),
+            Self::UtcTime(t) => t.encode_content_to_writer(rules, out),
+            Self::GeneralizedTime(t) => Self::whole(t).encode_content_to_writer(rules, out),
         }
     }
 }
@@ -263,25 +268,29 @@ impl EncodeTagged for Time {}
 
 /// Each alternative writes its own identifier.
 impl Encode for Time {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::UtcTime(t) => t.encoded_len(rules),
             Self::GeneralizedTime(t) => Self::whole(t).encoded_len(rules),
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::UtcTime(t) => t.encode(rules, out),
-            Self::GeneralizedTime(t) => Self::whole(t).encode(rules, out),
+            Self::UtcTime(t) => t.encode_to_writer(rules, out),
+            Self::GeneralizedTime(t) => Self::whole(t).encode_to_writer(rules, out),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use core::cmp::Ordering;
+    use crate::test_util::{Failure, failure};
+    use std::cmp::Ordering;
 
     #[test]
     fn a_generalizedtime_with_fractional_seconds_is_not_a_pkix_time() {
@@ -294,8 +303,8 @@ mod tests {
         let fraction = b"\x18\x1120501231235959.5Z";
         assert!(Asn1GeneralizedTime::decode(fraction, &options).is_ok());
         assert!(matches!(
-            Time::decode(fraction, &options),
-            Err(Asn1Error::MalformedValue)
+            failure(Time::decode(fraction, &options)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
 
         let stamp = Asn1GeneralizedTime::new(2050, 12, 31, 23, 59, 59)
@@ -341,8 +350,11 @@ mod tests {
         let (_, t) = Time::decode(b"\x18\x0f20600101000000Z", &DecodingOptions::default()).unwrap();
         assert_eq!(t.year(), 2060);
         assert!(matches!(
-            Time::decode(b"\x13\x0d260918123456Z", &DecodingOptions::default()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(Time::decode(
+                b"\x13\x0d260918123456Z",
+                &DecodingOptions::default()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 
@@ -375,6 +387,7 @@ mod tests {
         use tc_asn1::{Asn1Error, Asn1GeneralizedTime};
 
         use crate::cert::Time;
+        use crate::test_util::{Failure, failure};
 
         fn utc(
             year: i32,
@@ -438,7 +451,10 @@ mod tests {
                 utc(10000, 1, 1, 0, 0, 0),
                 utc(-1, 1, 1, 0, 0, 0),
             ] {
-                assert_eq!(Time::try_from(instant), Err(Asn1Error::MalformedValue));
+                assert_eq!(
+                    failure(Time::try_from(instant)),
+                    Err(Failure::Asn1(Asn1Error::MalformedValue))
+                );
             }
         }
     }

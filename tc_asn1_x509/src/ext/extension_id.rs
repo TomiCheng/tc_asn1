@@ -19,7 +19,7 @@ use tc_asn1::{Asn1Oid, NamedOid};
 /// assert_eq!(ExtensionId::KEY_USAGE.name(), "keyUsage");
 /// assert_eq!(ExtensionId::KEY_USAGE.oid().to_string(), "2.5.29.15");
 /// assert_eq!(ExtensionId::from_oid(&"2.5.29.19".parse()?), Some(ExtensionId::BASIC_CONSTRAINTS));
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct ExtensionId;
 
@@ -202,7 +202,6 @@ impl ExtensionId {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
 
     use super::ExtensionId;
 

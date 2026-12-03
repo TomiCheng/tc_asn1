@@ -27,12 +27,14 @@
 //!
 //! Signature verification needs the octets exactly as received, not a
 //! re-encoding; the enclosing `Certificate` keeps those.
+use std::fmt;
+use std::io::{self, Read, Write};
 
-use core::fmt;
-
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1BitString, Asn1Error, Asn1Integer, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Explicit, Implicit, Tagged, tag,
+    Asn1BitString, Asn1Error, Asn1Integer, Asn1Reader, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Explicit, Implicit,
+    Tagged, tag,
 };
 use tc_asn1_x500::Name;
 
@@ -61,12 +63,12 @@ impl Version {
     }
 
     /// From the INTEGER value; anything but 0, 1 or 2 is `MalformedValue`.
-    pub fn from_number(number: u8) -> Result<Self, Asn1Error> {
+    pub fn from_number(number: u8) -> io::Result<Self> {
         match number {
             0 => Ok(Self::V1),
             1 => Ok(Self::V2),
             2 => Ok(Self::V3),
-            _ => Err(Asn1Error::MalformedValue),
+            _ => Err(Asn1Error::MalformedValue.into()),
         }
     }
 }
@@ -125,11 +127,11 @@ impl TbsCertificate {
         mut self,
         issuer_unique_id: Option<Asn1BitString>,
         subject_unique_id: Option<Asn1BitString>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if self.version == Version::V1
             && (issuer_unique_id.is_some() || subject_unique_id.is_some())
         {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         self.issuer_unique_id = issuer_unique_id;
         self.subject_unique_id = subject_unique_id;
@@ -138,9 +140,9 @@ impl TbsCertificate {
 
     /// The extensions, which RFC 5280 allows only in v3; `MalformedValue`
     /// otherwise.
-    pub fn with_extensions(mut self, extensions: Extensions) -> Result<Self, Asn1Error> {
+    pub fn with_extensions(mut self, extensions: Extensions) -> io::Result<Self> {
         if self.version != Version::V3 {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         self.extensions = Some(extensions);
         Ok(self)
@@ -206,23 +208,24 @@ impl DecodeInner for TbsCertificate {
     /// other than 0, 1 or 2, unique identifiers in v1 or extensions outside
     /// v3 are `MalformedValue`; a written v1 is `NotDer` under DER.
     /// Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let mut children = element.children(context)?;
-        let version: Asn1Integer = children.get_explicit_default([0xA0], Asn1Integer::from(0))?;
-        let serial_number: Asn1Integer = children.get()?;
-        let signature: AlgorithmIdentifier = children.get()?;
-        let issuer: Name = children.get()?;
-        let validity: Validity = children.get()?;
-        let subject: Name = children.get()?;
-        let subject_public_key_info: SubjectPublicKeyInfo = children.get()?;
-        let issuer_unique_id = children.get_implicit_opt::<Asn1BitString>([0x81])?;
-        let subject_unique_id = children.get_implicit_opt::<Asn1BitString>([0x82])?;
-        let extensions = children.get_explicit_opt::<Extensions>([0xA3])?;
-        children.end()?;
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
+        let version: Asn1Integer =
+            children.field_explicit_default([0xA0], Asn1Integer::from(0), context)?;
+        let serial_number: Asn1Integer = children.field(context)?;
+        let signature: AlgorithmIdentifier = children.field(context)?;
+        let issuer: Name = children.field(context)?;
+        let validity: Validity = children.field(context)?;
+        let subject: Name = children.field(context)?;
+        let subject_public_key_info: SubjectPublicKeyInfo = children.field(context)?;
+        let issuer_unique_id = children.field_implicit_opt::<Asn1BitString>([0x81], context)?;
+        let subject_unique_id = children.field_implicit_opt::<Asn1BitString>([0x82], context)?;
+        let extensions = children.field_explicit_opt::<Extensions>([0xA3], context)?;
+        children.finish()?;
 
         let version =
             Version::from_number(u8::try_from(&version).map_err(|_| Asn1Error::MalformedValue)?)?;
@@ -240,7 +243,7 @@ impl DecodeInner for TbsCertificate {
             Some(extensions) => tbs.with_extensions(extensions)?,
             None => tbs,
         };
-        Ok((element.total_len(), tbs))
+        Ok(tbs)
     }
 }
 
@@ -254,7 +257,7 @@ impl EncodeContent for TbsCertificate {
     /// The fields' TLVs back to back: the version only from v2 on, v1 being
     /// the DEFAULT, and the optional fields only when present.
     /// Variable time: branches only on the structure.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         let mut len = 0;
         if self.version != Version::V1 {
             let version = Asn1Integer::from(self.version.number());
@@ -278,48 +281,53 @@ impl EncodeContent for TbsCertificate {
         len
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if self.version != Version::V1 {
             let version = Asn1Integer::from(self.version.number());
-            at += Explicit::new(&[0xA0], &version).encode(rules, &mut out[at..])?;
+            Explicit::new(&[0xA0], &version).encode_to_writer(rules, out)?;
         }
-        at += self.serial_number.encode(rules, &mut out[at..])?;
-        at += self.signature.encode(rules, &mut out[at..])?;
-        at += self.issuer.encode(rules, &mut out[at..])?;
-        at += self.validity.encode(rules, &mut out[at..])?;
-        at += self.subject.encode(rules, &mut out[at..])?;
-        at += self.subject_public_key_info.encode(rules, &mut out[at..])?;
+        self.serial_number.encode_to_writer(rules, out)?;
+        self.signature.encode_to_writer(rules, out)?;
+        self.issuer.encode_to_writer(rules, out)?;
+        self.validity.encode_to_writer(rules, out)?;
+        self.subject.encode_to_writer(rules, out)?;
+        self.subject_public_key_info.encode_to_writer(rules, out)?;
         if let Some(id) = &self.issuer_unique_id {
-            at += Implicit::new(&[0x81], id).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x81], id).encode_to_writer(rules, out)?;
         }
         if let Some(id) = &self.subject_unique_id {
-            at += Implicit::new(&[0x82], id).encode(rules, &mut out[at..])?;
+            Implicit::new(&[0x82], id).encode_to_writer(rules, out)?;
         }
         if let Some(extensions) = &self.extensions {
-            at += Explicit::new(&[0xA3], extensions).encode(rules, &mut out[at..])?;
+            Explicit::new(&[0xA3], extensions).encode_to_writer(rules, out)?;
         }
-        Ok(at)
+        Ok(())
     }
 }
 
 impl EncodeTagged for TbsCertificate {}
 
 impl Encode for TbsCertificate {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::format;
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1BitString, Asn1Error, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions,
@@ -405,8 +413,8 @@ mod tests {
                 .critical()
         );
         assert!(matches!(
-            extensions.get_basic_constraints(&mut context),
-            Err(Asn1Error::NotDer)
+            failure(extensions.get_basic_constraints(&mut context)),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
         assert_eq!(
             extensions
@@ -421,8 +429,8 @@ mod tests {
     fn the_example_is_ber_and_re_encodes_shorter_under_der() {
         let bytes = tbs_bytes();
         assert!(matches!(
-            TbsCertificate::decode_der(&bytes, &options()),
-            Err(Asn1Error::NotDer)
+            failure(TbsCertificate::decode_der(&bytes, &options())),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
         let (_, tbs) = TbsCertificate::decode(&bytes, &options()).unwrap();
         let canonical = tbs.encode_to_vec(&der()).unwrap();
@@ -445,12 +453,12 @@ mod tests {
         assert!(back.extensions().is_none());
 
         assert!(matches!(
-            v1.clone().with_extensions(v3.extensions().unwrap().clone()),
-            Err(Asn1Error::MalformedValue)
+            failure(v1.clone().with_extensions(v3.extensions().unwrap().clone())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         assert!(matches!(
-            v1.with_unique_ids(Some(Asn1BitString::from_bytes(&[1])), None),
-            Err(Asn1Error::MalformedValue)
+            failure(v1.with_unique_ids(Some(Asn1BitString::from_bytes(&[1])), None)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
@@ -462,16 +470,16 @@ mod tests {
         v1_with_extensions.extend_from_slice(&bytes[8..]);
         v1_with_extensions[2] -= 5;
         assert!(matches!(
-            TbsCertificate::decode(&v1_with_extensions, &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(TbsCertificate::decode(&v1_with_extensions, &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
 
         // an unknown version number
         let mut v4 = bytes.clone();
         v4[7] = 0x03;
         assert!(matches!(
-            TbsCertificate::decode(&v4, &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(TbsCertificate::decode(&v4, &options())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
 
         // v1 written out, no extensions: BER accepts it, DER does not
@@ -484,8 +492,8 @@ mod tests {
         let (_, back) = TbsCertificate::decode(&explicit_v1, &options()).unwrap();
         assert_eq!(back.version(), Version::V1);
         assert!(matches!(
-            TbsCertificate::decode_der(&explicit_v1, &options()),
-            Err(Asn1Error::NotDer)
+            failure(TbsCertificate::decode_der(&explicit_v1, &options())),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
     }
 

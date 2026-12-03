@@ -10,7 +10,8 @@ X.500 distinguished names, as used for the subject and issuer of X.509
 certificates: `Name` and its parts, the X.520 `DirectoryString`, and the
 attribute types that appear in names.
 
-The crate is `no_std` + `alloc` and built on `tc_asn1`. Every type decodes
+The crate is built on `tc_asn1` and, like it, requires the standard library.
+Every type decodes
 from BER, CER or DER, encodes under any of the three, and keeps what it
 decoded. Names also convert to and from their RFC 4514 text form, and
 compare either strictly or with the relaxed matching of RFC 5280 §7.1.
@@ -26,7 +27,7 @@ let der = name.encode_to_vec(&EncodingOptions::DER)?;
 let (_, decoded) = Name::decode(&der, &DecodingOptions::default())?;
 assert_eq!(decoded.to_string(), "CN=Alice,O=Example,C=TW");
 assert!(decoded.equivalent(&"cn=alice, o=EXAMPLE, c=TW".parse()?));
-# Ok::<(), tc_asn1::Asn1Error>(())
+# Ok::<(), std::io::Error>(())
 ```
 
 ## Types

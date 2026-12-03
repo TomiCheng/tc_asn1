@@ -2,6 +2,24 @@
 
 All notable changes to `tc_asn1_x509` are documented in this file.
 
+## 0.3.0 - 2026-12-04
+
+### Changed
+
+- Requires `tc_asn1` 0.3 and `tc_asn1_x500` 0.3, and with them the standard
+  library: the crate is no longer `no_std`.
+- Every fallible method returns `std::io::Result`, as in `tc_asn1` 0.3; a
+  rejected value is `InvalidData` carrying an `Asn1Error`, a value cut short
+  is `UnexpectedEof` and elements after the last field are `InvalidData`.
+  `Time`'s `TryFrom<DateTime<Utc>>` error is `std::io::Error`.
+- The types implement the reader- and writer-based traits of `tc_asn1` 0.3:
+  they decode from an `Asn1Reader` field by field and encode to an
+  `Asn1Writer`, and lengths are `u64`. A certificate, CRL or attribute
+  certificate reads its signed part whole, as it keeps those octets.
+- `NameOrPseudonym` and `TypeOfBiometricData` implement only `Encode`: as
+  CHOICEs they take no IMPLICIT tag, so `EncodeContent` and `EncodeTagged`
+  are gone.
+
 ## 0.2.0 - 2026-12-01
 
 ### Changed

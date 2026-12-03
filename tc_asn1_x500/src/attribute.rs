@@ -9,12 +9,13 @@
 //! Values are classified by tag through `AttributeValue`; unknown types remain
 //! ASN.1 objects. DER encoding sorts the SET OF values.
 
-use alloc::vec::Vec;
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Oid, Asn1Ref, Asn1SetOf, Decode, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Error, Asn1Oid, Asn1Reader, Asn1SetOf, Asn1Writer, Decode, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::AttributeValue;
@@ -30,7 +31,7 @@ use crate::AttributeValue;
 /// let attribute = Attribute::new("1.2.3".parse::<Asn1Oid>()?,
 ///     vec![DirectoryString::new("value")?.into()])?;
 /// assert_eq!(attribute.values().len(), 1);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Attribute {
@@ -43,9 +44,9 @@ impl Attribute {
     pub fn new(
         attribute_type: impl Into<Asn1Oid>,
         values: Vec<AttributeValue>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if values.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             attribute_type: attribute_type.into(),
@@ -72,27 +73,33 @@ impl fmt::Display for Attribute {
 }
 
 impl DecodeInner for Attribute {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let mut fields = element.children(context)?;
-        let oid = fields.get::<Asn1Oid>()?;
-        let values = fields.get::<Asn1SetOf<AttributeValue>>()?;
-        fields.end()?;
-        Ok((element.total_len(), Self::new(oid, values.into_members())?))
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context);
+        fields.init()?;
+        let oid: Asn1Oid = fields.field(context)?;
+        let values: Asn1SetOf<AttributeValue> = fields.field(context)?;
+        fields.finish()?;
+        Self::new(oid, values.into_members())
     }
 }
 
 impl EncodeContent for Attribute {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.attribute_type.encoded_len(rules) + self.values.encoded_len(rules)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.attribute_type.encode_to_writer(rules, out)?;
+        self.values.encode_to_writer(rules, out)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let at = self.attribute_type.encode(rules, out)?;
-        Ok(at + self.values.encode(rules, &mut out[at..])?)
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
+        self.attribute_type
+            .encoded_len(rules)
+            .saturating_add(self.values.encoded_len(rules))
     }
 }
 
@@ -105,18 +112,22 @@ impl Tagged for Attribute {
 impl EncodeTagged for Attribute {}
 
 impl Encode for Attribute {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use std::io::ErrorKind;
 
     use tc_asn1::{
         Asn1Error, Asn1Ia5String, Asn1Integer, Asn1Object, Asn1Oid, Decode, DecodingOptions,
@@ -124,6 +135,7 @@ mod tests {
     };
 
     use super::Attribute;
+    use crate::test_util::asn1;
     use crate::{AttributeValue, DirectoryString};
 
     #[test]
@@ -172,38 +184,26 @@ mod tests {
 
     #[test]
     fn missing_values_empty_sets_wrong_tags_and_extra_fields_are_rejected() {
+        let decode = |wire: &[u8]| Attribute::decode(wire, &DecodingOptions::default());
         assert!(matches!(
-            Attribute::decode(
-                b"\x30\x06\x06\x02\x2a\x03\x31\x00",
-                &DecodingOptions::default()
-            ),
+            asn1(decode(b"\x30\x06\x06\x02\x2a\x03\x31\x00")),
             Err(Asn1Error::MalformedValue)
         ));
+        let error = decode(b"\x30\x04\x06\x02\x2a\x03").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
         assert!(matches!(
-            Attribute::decode(b"\x30\x04\x06\x02\x2a\x03", &DecodingOptions::default()),
-            Err(Asn1Error::Truncated)
-        ));
-        assert!(matches!(
-            Attribute::decode(
-                b"\x30\x09\x06\x02\x2a\x03\x30\x03\x02\x01\x01",
-                &DecodingOptions::default()
-            ),
+            asn1(decode(b"\x30\x09\x06\x02\x2a\x03\x30\x03\x02\x01\x01")),
             Err(Asn1Error::UnexpectedTag)
         ));
-        assert!(matches!(
-            Attribute::decode(
-                b"\x30\x0b\x06\x02\x2a\x03\x31\x03\x02\x01\x01\x05\x00",
-                &DecodingOptions::default()
-            ),
-            Err(Asn1Error::TrailingData)
-        ));
+        let error = decode(b"\x30\x0b\x06\x02\x2a\x03\x31\x03\x02\x01\x01\x05\x00").unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
     }
 
     #[test]
     fn an_attribute_cannot_be_constructed_without_values() {
         let oid = "1.2.3".parse::<Asn1Oid>().unwrap();
         assert!(matches!(
-            Attribute::new(oid, vec![]),
+            asn1(Attribute::new(oid, vec![])),
             Err(Asn1Error::MalformedValue)
         ));
     }

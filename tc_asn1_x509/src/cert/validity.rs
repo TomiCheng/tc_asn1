@@ -6,10 +6,12 @@
 //!     notAfter       Time
 //! }
 //! ```
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
-    EncodingOptions, Tagged, tag,
+    Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
+    EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::cert::Time;
@@ -24,9 +26,9 @@ pub struct Validity {
 impl Validity {
     /// The period from `not_before` to `not_after`, both included;
     /// `MalformedValue` when the end comes before the start.
-    pub fn new(not_before: Time, not_after: Time) -> Result<Self, Asn1Error> {
+    pub fn new(not_before: Time, not_after: Time) -> io::Result<Self> {
         if not_after < not_before {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(Self {
             not_before,
@@ -46,16 +48,16 @@ impl Validity {
 }
 
 impl DecodeInner for Validity {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let mut children = element.children(context)?;
-        let not_before: Time = children.get()?;
-        let not_after: Time = children.get()?;
-        children.end()?;
-        Ok((element.total_len(), Self::new(not_before, not_after)?))
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
+        let not_before: Time = children.field(context)?;
+        let not_after: Time = children.field(context)?;
+        children.finish()?;
+        Self::new(not_before, not_after)
     }
 }
 
@@ -66,31 +68,42 @@ impl Tagged for Validity {
 }
 
 impl EncodeContent for Validity {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.not_before.encoded_len(rules) + self.not_after.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.not_before.encode(rules, out)?;
-        at += self.not_after.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.not_before.encode_to_writer(rules, out)?;
+        self.not_after.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for Validity {}
 
 impl Encode for Validity {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::Validity;
@@ -118,13 +131,13 @@ mod tests {
         let earlier = Time::new(2026, 1, 1, 0, 0, 0).unwrap();
         let later = Time::new(2027, 1, 1, 0, 0, 0).unwrap();
         assert!(matches!(
-            Validity::new(later, earlier),
-            Err(Asn1Error::MalformedValue)
+            failure(Validity::new(later, earlier)),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
         let backwards = b"\x30\x1e\x17\x0d270101000000Z\x17\x0d260101000000Z";
         assert!(matches!(
-            Validity::decode(backwards, &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(Validity::decode(backwards, &DecodingOptions::default())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
@@ -135,26 +148,26 @@ mod tests {
         assert_eq!(validity.not_before().year(), 2020);
         let backwards = b"\x30\x20\x17\x0d400101000000Z\x18\x0f20300101000000Z";
         assert!(matches!(
-            Validity::decode(backwards, &DecodingOptions::default()),
-            Err(Asn1Error::MalformedValue)
+            failure(Validity::decode(backwards, &DecodingOptions::default())),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         ));
     }
 
     #[test]
     fn a_missing_or_extra_time_is_rejected() {
         assert!(matches!(
-            Validity::decode(
+            failure(Validity::decode(
                 b"\x30\x0f\x17\x0d260101000000Z",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::Truncated)
+            )),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
         assert!(matches!(
-            Validity::decode(
+            failure(Validity::decode(
                 b"\x30\x2d\x17\x0d260101000000Z\x17\x0d270101000000Z\x17\x0d280101000000Z",
                 &DecodingOptions::default()
-            ),
-            Err(Asn1Error::TrailingData)
+            )),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 }

@@ -19,7 +19,7 @@ use tc_asn1::{Asn1Oid, NamedOid};
 ///     AccessMethod::from_oid(&"1.3.6.1.5.5.7.48.5".parse()?),
 ///     Some(AccessMethod::CA_REPOSITORY),
 /// );
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct AccessMethod;
 
@@ -65,7 +65,6 @@ impl AccessMethod {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
 
     use super::AccessMethod;
 

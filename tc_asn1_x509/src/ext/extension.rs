@@ -11,9 +11,11 @@
 //! `extnValue` wraps the extension's own DER encoding, so a value is read in
 //! two steps: the `Extension`, then [`Extension::extn_value_as`] for the typed
 //! contents once `extnID` says what they are.
+use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Boolean, Asn1Error, Asn1OctetString, Asn1Oid, Asn1Ref, Decode, DecodeInner,
+    Asn1Boolean, Asn1OctetString, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeInner,
     DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
@@ -36,7 +38,7 @@ use tc_asn1::{
 /// let (_, back) = Extension::decode(&out, &DecodingOptions::default())?;
 /// assert!(back.critical());
 /// assert_eq!(back.extn_id().to_string(), "2.5.29.19");
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Extension {
@@ -61,7 +63,7 @@ impl Extension {
         extn_id: impl Into<Asn1Oid>,
         critical: bool,
         value: &impl Encode,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         let der = value.encode_to_vec(&EncodingOptions::DER)?;
         Ok(Self::new(extn_id, critical, &der))
     }
@@ -85,15 +87,15 @@ impl Extension {
     /// Decodes `extnValue` as `T`. RFC 5280 §4.1 requires the inner value to be
     /// DER, so the DER rules apply and the value must fill the octets exactly.
     /// Variable time: branches only on the encoding structure.
-    pub fn extn_value_as<T: DecodeInner>(
-        &self,
-        context: &mut DecodingContext,
-    ) -> Result<T, Asn1Error> {
+    pub fn extn_value_as<T: DecodeInner>(&self, context: &mut DecodingContext) -> io::Result<T> {
         let bytes = self.extn_value.as_bytes();
         let mut der = context.enter_der();
         let (used, value) = T::decode_inner(bytes, der.context())?;
         if used != bytes.len() {
-            return Err(Asn1Error::TrailingData);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "octets left after the extension value",
+            ));
         }
         Ok(value)
     }
@@ -102,24 +104,21 @@ impl Extension {
 impl DecodeInner for Extension {
     /// `critical` is taken only when a BOOLEAN comes next; an explicit FALSE
     /// is `NotDer` under DER. Variable time: branches only on the structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let mut children = element.children(context)?;
-        let extn_id: Asn1Oid = children.get()?;
-        let critical = children.get_default(Asn1Boolean::from(false))?;
-        let extn_value: Asn1OctetString = children.get()?;
-        children.end()?;
-        Ok((
-            element.total_len(),
-            Self {
-                extn_id,
-                critical,
-                extn_value,
-            },
-        ))
+    ) -> io::Result<Self> {
+        let mut children = Asn1SequenceReader::new(reader, tag::SEQUENCE, context);
+        children.init()?;
+        let extn_id: Asn1Oid = children.field(context)?;
+        let critical = children.field_default(Asn1Boolean::from(false), context)?;
+        let extn_value: Asn1OctetString = children.field(context)?;
+        children.finish()?;
+        Ok(Self {
+            extn_id,
+            critical,
+            extn_value,
+        })
     }
 }
 
@@ -132,7 +131,7 @@ impl EncodeContent for Extension {
     /// `critical` is written only when TRUE: the DEFAULT is omitted under
     /// every rule set (mandatory for DER, X.690 §11.5).
     /// Variable time: branches only on the structure.
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         let mut len = self.extn_id.encoded_len(rules);
         len += if self.critical.is_true() {
             self.critical.encoded_len(rules)
@@ -143,32 +142,41 @@ impl EncodeContent for Extension {
         len
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.extn_id.encode(rules, out)?;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.extn_id.encode_to_writer(rules, out)?;
         if self.critical.is_true() {
-            at += self.critical.encode(rules, &mut out[at..])?;
+            self.critical.encode_to_writer(rules, out)?;
         }
-        at += self.extn_value.encode(rules, &mut out[at..])?;
-        Ok(at)
+        self.extn_value.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
 impl EncodeTagged for Extension {}
 
 impl Encode for Extension {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(tag::SEQUENCE, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(tag::SEQUENCE, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(tag::SEQUENCE, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use std::io::ErrorKind;
+
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1BitString, Asn1Error, Asn1Object, Asn1Oid, Decode, DecodingContext, DecodingOptions,
@@ -229,8 +237,8 @@ mod tests {
         assert!(!ext.critical());
         assert_eq!(ext.encode_to_vec(&der()).unwrap(), PLAIN);
         assert!(matches!(
-            Extension::decode_der(&explicit_false, &options()),
-            Err(Asn1Error::NotDer)
+            failure(Extension::decode_der(&explicit_false, &options())),
+            Err(Failure::Asn1(Asn1Error::NotDer))
         ));
     }
 
@@ -245,8 +253,8 @@ mod tests {
                 .critical()
         );
         assert!(matches!(
-            Extension::decode_der(&ber_true, &options()),
-            Err(Asn1Error::NotDer)
+            failure(Extension::decode_der(&ber_true, &options())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 
@@ -266,8 +274,8 @@ mod tests {
             &[0x03, 0x02, 0x05, 0xA0, 0x00],
         );
         assert!(matches!(
-            padded.extn_value_as::<Asn1BitString>(&mut context),
-            Err(Asn1Error::TrailingData)
+            failure(padded.extn_value_as::<Asn1BitString>(&mut context)),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
         let ber_inner = Extension::new(
             "2.5.29.15".parse::<Asn1Oid>().unwrap(),
@@ -275,8 +283,8 @@ mod tests {
             &[0x03, 0x80, 0x03, 0x02, 0x05, 0xA0, 0x00, 0x00],
         );
         assert!(matches!(
-            ber_inner.extn_value_as::<Asn1BitString>(&mut context),
-            Err(Asn1Error::NotDer)
+            failure(ber_inner.extn_value_as::<Asn1BitString>(&mut context)),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 
@@ -284,20 +292,20 @@ mod tests {
     fn missing_fields_and_extra_fields_are_rejected() {
         let no_value = [0x30, 0x05, 0x06, 0x03, 0x55, 0x1D, 0x0F];
         assert!(matches!(
-            Extension::decode(&no_value, &options()),
-            Err(Asn1Error::Truncated)
+            failure(Extension::decode(&no_value, &options())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
         let critical_only = [0x30, 0x08, 0x06, 0x03, 0x55, 0x1D, 0x0F, 0x01, 0x01, 0xFF];
         assert!(matches!(
-            Extension::decode(&critical_only, &options()),
-            Err(Asn1Error::Truncated)
+            failure(Extension::decode(&critical_only, &options())),
+            Err(Failure::Kind(ErrorKind::UnexpectedEof))
         ));
         let mut extra: Vec<u8> = PLAIN.to_vec();
         extra.extend_from_slice(&[0x05, 0x00]);
         extra[1] += 2;
         assert!(matches!(
-            Extension::decode(&extra, &options()),
-            Err(Asn1Error::TrailingData)
+            failure(Extension::decode(&extra, &options())),
+            Err(Failure::Kind(ErrorKind::InvalidData))
         ));
     }
 }

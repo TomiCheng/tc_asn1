@@ -1,19 +1,11 @@
-//! X.690 §8.7 OCTET STRING, universal tag 4.
-//!
-//! The contents are the octets themselves, any number of them including
-//! none. This type reads and writes the primitive form only; the
-//! constructed form BER allows and CER requires over 1000 octets (§9.2) is
-//! [`Asn1Constructed`](crate::Asn1Constructed) with tag `24`.
+use super::cer_common::check_cer_primitive;
+use std::io::{self, Read, Write};
 
-use alloc::vec::Vec;
-
-use super::cer_common::too_long_for_cer;
-use crate::traits::encode::default_encode;
-#[cfg(feature = "std")]
-use crate::traits::encode::write_len;
+use crate::traits::decode_content::read_primitive_contents;
+use crate::traits::encode_tagged::default_encode_tagged_to_writer;
 use crate::{
-    Asn1Error, Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, Tagged,
+    Asn1Reader, Asn1Writer, DecodeContent, DecodingContext, EncodeContent, EncodeTagged,
+    EncodingOptions,
 };
 
 /// Arbitrary octets, the carrier of every opaque value from a key
@@ -22,7 +14,7 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Error, Asn1OctetString, Decode, DecodingOptions, Encode, EncodingOptions};
+/// use tc_asn1::{Asn1OctetString, Decode, DecodingOptions, Encode, EncodingOptions};
 ///
 /// let value = Asn1OctetString::new(&[0xDE, 0xAD, 0xBE, 0xEF]);
 /// let der = value.encode_to_vec(&EncodingOptions::DER)?;
@@ -30,7 +22,7 @@ use crate::{
 ///
 /// let (_, back) = Asn1OctetString::decode(&der, &DecodingOptions::default())?;
 /// assert_eq!(back.as_bytes(), [0xDE, 0xAD, 0xBE, 0xEF]);
-/// # Ok::<(), Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
 pub struct Asn1OctetString {
@@ -61,118 +53,63 @@ impl From<Vec<u8>> for Asn1OctetString {
     }
 }
 
-impl DecodeInner for Asn1OctetString {
-    /// The primitive form only: the constructed tag `24` is
-    /// `UnexpectedTag` here.
-    fn decode_inner(
-        buff: &[u8],
-        context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = crate::Asn1Ref::parse(buff, context)?;
-        if element.tag() != Self::TAG {
-            return Err(Asn1Error::UnexpectedTag);
-        }
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
-    }
-}
-
-impl Decode for Asn1OctetString {}
-impl Tagged for Asn1OctetString {
-    const TAG: &'static [u8] = Self::TAG;
-}
-
 impl DecodeContent for Asn1OctetString {
-    /// Any contents are valid, including none; only the length limit
-    /// applies.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        context.options().check_content_len(value.len())?;
+    const CONSTRUCTED: bool = false;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::decode_content(&read_primitive_contents(reader)?, context)
+    }
+
+    fn decode_content(value: &[u8], _context: &mut DecodingContext) -> io::Result<Self> {
         Ok(Self::new(value))
     }
 }
 
 impl EncodeContent for Asn1OctetString {
-    fn content_len(&self, _: &EncodingOptions) -> usize {
-        self.bytes.len()
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        _rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        out.value(&self.bytes)
     }
 
-    fn encode_content(&self, _: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let out = out
-            .get_mut(..self.bytes.len())
-            .ok_or(Asn1Error::BufferTooSmall)?;
-        out.copy_from_slice(&self.bytes);
-        Ok(self.bytes.len())
+    fn content_len(&self, _rules: &EncodingOptions) -> u64 {
+        self.bytes.len() as u64
     }
 }
 
 impl EncodeTagged for Asn1OctetString {
-    /// Always primitive. Under CER a value over 1000 octets cannot be written by
-    /// this type: `encode_tagged` returns [`Asn1Error::PrimitiveTooLong`], and the
-    /// caller splits it into an [`Asn1Constructed`](crate::Asn1Constructed) instead.
-    /// Variable time: branches only on the encoding structure.
-    fn encode_tagged(
+    fn encode_tagged_to_writer<W: Write>(
         &self,
         tag: &[u8],
         rules: &EncodingOptions,
-        out: &mut [u8],
-    ) -> Result<usize, Asn1Error> {
-        if too_long_for_cer(self.bytes.len(), rules) {
-            return Err(Asn1Error::PrimitiveTooLong);
-        }
-        default_encode(self, tag, rules, out)
-    }
-}
-
-impl Encode for Asn1OctetString {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
-        self.encoded_len_tagged(Self::TAG, rules)
-    }
-
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
-    }
-
-    /// Writes the identifier and length octets, then the contents straight
-    /// from the value, without a copy of the whole encoding. The octets and
-    /// the errors are those of [`encode`](Encode::encode). Variable time:
-    /// branches only on the encoding structure.
-    #[cfg(feature = "std")]
-    fn encode_to_writer(
-        &self,
-        rules: &EncodingOptions,
-        out: &mut dyn std::io::Write,
-    ) -> std::io::Result<()> {
-        if too_long_for_cer(self.bytes.len(), rules) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                Asn1Error::PrimitiveTooLong,
-            ));
-        }
-        let mut header = [0u8; 2 + core::mem::size_of::<usize>()];
-        header[0] = Self::TAG[0];
-        let len = write_len(self.bytes.len(), &mut header[1..]);
-        out.write_all(&header[..1 + len])?;
-        out.write_all(&self.bytes)
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        check_cer_primitive(self.bytes.len(), rules)?;
+        default_encode_tagged_to_writer(self, tag, rules, out)
     }
 }
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1OctetString {
-    /// Wipes the octets and leaves the string empty.
-    /// Constant time with respect to the contents: the work depends only on
-    /// the capacity.
     fn zeroize(&mut self) {
         tc_zeroize::Zeroize::zeroize(&mut self.bytes);
     }
 }
 
+super::universal_type!(Asn1OctetString);
+
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
-    use alloc::vec::Vec;
+    use crate::asn1_error::asn1_result;
 
     use super::Asn1OctetString;
-    use crate::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
+    use crate::asn1_error::Asn1Error;
+    use crate::{Decode, DecodingOptions, Encode, EncodingOptions};
 
     fn der() -> EncodingOptions {
         EncodingOptions::DER
@@ -229,10 +166,10 @@ mod tests {
                 .is_ok()
         );
         assert!(matches!(
-            Asn1OctetString::from(vec![0; 1001]).encode_to_vec(&cer),
+            asn1_result(Asn1OctetString::from(vec![0; 1001]).encode_to_vec(&cer)),
             Err(Asn1Error::PrimitiveTooLong)
         ));
-        // the other rule sets do not care
+        // no limit under the other rules
         assert_eq!(
             Asn1OctetString::from(vec![0; 1001])
                 .encode_to_vec(&der())
@@ -245,11 +182,14 @@ mod tests {
     #[test]
     fn the_constructed_form_and_other_tags_are_unexpected() {
         assert!(matches!(
-            Asn1OctetString::decode(&[0x24, 0x02, 0x04, 0x00], &options()),
+            asn1_result(Asn1OctetString::decode(
+                &[0x24, 0x02, 0x04, 0x00],
+                &options()
+            )),
             Err(Asn1Error::UnexpectedTag)
         ));
         assert!(matches!(
-            Asn1OctetString::decode(&[0x03, 0x01, 0x00], &options()),
+            asn1_result(Asn1OctetString::decode(&[0x03, 0x01, 0x00], &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }
@@ -259,50 +199,17 @@ mod tests {
         let mut wire = Vec::from([0x04, 0x05]);
         wire.extend_from_slice(&[0; 5]);
         assert!(Asn1OctetString::decode(&wire, &DecodingOptions::new(8, 5, 8)).is_ok());
-        assert!(matches!(
-            Asn1OctetString::decode(&wire, &DecodingOptions::new(8, 4, 8)),
-            Err(Asn1Error::ContentLengthExceeded)
-        ));
+        let error = Asn1OctetString::decode(&wire, &DecodingOptions::new(8, 4, 8)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn a_short_output_buffer_is_reported_not_truncated() {
         let value = Asn1OctetString::new(&[1, 2, 3]);
         let mut out = [0u8; 4];
-        assert!(matches!(
-            value.encode(&der(), &mut out),
-            Err(Asn1Error::BufferTooSmall)
-        ));
+        let error = value.encode(&der(), &mut out).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::WriteZero);
         let mut out = [0u8; 5];
         assert_eq!(value.encode(&der(), &mut out).unwrap(), 5);
-    }
-
-    #[cfg(feature = "std")]
-    #[test]
-    fn writing_to_a_writer_gives_the_same_octets_and_errors_as_encode() {
-        for len in [0, 1, 127, 128, 255, 256, 1000, 1001, 70_000] {
-            let value = Asn1OctetString::new(&vec![0xA5; len]);
-            for rules in [
-                EncodingOptions::BER,
-                EncodingOptions::DER,
-                EncodingOptions::CER,
-            ] {
-                let mut written = Vec::new();
-                let result = value.encode_to_writer(&rules, &mut written);
-                match value.encode_to_vec(&rules) {
-                    Ok(expected) => {
-                        result.unwrap();
-                        assert_eq!(written, expected, "{len} {rules:?}");
-                    }
-                    Err(expected) => {
-                        let error = result.unwrap_err();
-                        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-                        let inner = error.into_inner().unwrap();
-                        assert_eq!(inner.downcast_ref::<Asn1Error>(), Some(&expected));
-                        assert!(written.is_empty());
-                    }
-                }
-            }
-        }
     }
 }

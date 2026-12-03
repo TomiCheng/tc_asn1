@@ -10,9 +10,11 @@
 //! GeneralName is a CHOICE, so both tags are EXPLICIT. RFC 5755 says the
 //! targetCert alternative MUST NOT be used; as in Bouncy Castle it is not
 //! supported, and `[2]` is `UnexpectedTag`.
+use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Children, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
+    Asn1Error, Asn1Reader, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
     EncodeTagged, EncodingOptions,
 };
 
@@ -29,7 +31,7 @@ const TARGET_GROUP: &[u8] = &[0xa1];
 ///
 /// let target = Target::Name(GeneralName::dns_name("www.example.com")?);
 /// assert_eq!(target.encode_to_vec(&EncodingOptions::DER)?[0], 0xa0);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -57,50 +59,55 @@ impl Target {
 }
 
 impl DecodeInner for Target {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        let wrap: fn(GeneralName) -> Self = match element.tag() {
+    ) -> io::Result<Self> {
+        let wrap: fn(GeneralName) -> Self = match reader.tag() {
             [0xa0] => Self::Name,
             [0xa1] => Self::Group,
-            _ => return Err(Asn1Error::UnexpectedTag),
+            _ => return Err(Asn1Error::UnexpectedTag.into()),
         };
         // the EXPLICIT tag holds exactly one GeneralName
-        let mut inner = Children::from_contents(element.value(), context)?;
-        let name = inner.get::<GeneralName>()?;
-        inner.end()?;
-        Ok((element.total_len(), wrap(name)))
+        Ok(wrap(reader.decode_explicit(context)?))
     }
 }
 
 impl Decode for Target {}
 
 impl EncodeContent for Target {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.general_name().encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.general_name().encode(rules, out)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.general_name().encode_to_writer(rules, out)
     }
 }
 
 impl EncodeTagged for Target {}
 
 impl Encode for Target {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(self.tag(), rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(self.tag(), rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(self.tag(), rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::test_util::{Failure, failure};
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::Target;
@@ -125,12 +132,12 @@ mod tests {
     fn target_cert_and_other_tags_are_rejected() {
         let options = DecodingOptions::default();
         assert!(matches!(
-            Target::decode_der(b"\xa2\x03\x82\x01a", &options),
-            Err(Asn1Error::UnexpectedTag)
+            failure(Target::decode_der(b"\xa2\x03\x82\x01a", &options)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
         assert!(matches!(
-            Target::decode_der(b"\x82\x01a", &options),
-            Err(Asn1Error::UnexpectedTag)
+            failure(Target::decode_der(b"\x82\x01a", &options)),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 

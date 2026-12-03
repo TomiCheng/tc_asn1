@@ -1,14 +1,3 @@
-//! The identifier octets of the universal types (X.680 §8.4, X.690 §8.1.2).
-//!
-//! Each constant is the complete identifier as it appears on the wire, not
-//! the tag number: `SEQUENCE` is `30`, the number 16 with the constructed
-//! bit `0x20` set, and the types with numbers above 30 take two octets,
-//! `1F` followed by the number. The `CONSTRUCTED_*` constants are the
-//! string types with the constructed bit set, the form BER allows and CER
-//! requires over 1000 octets. Context-specific identifiers such as `[0]`
-//! are written inline where they are used (`[0xA0]`, `[0x81]`); there is
-//! no table for them.
-
 /// BOOLEAN, `01`.
 pub const BOOLEAN: &[u8] = &[0x01];
 /// INTEGER, `02`.

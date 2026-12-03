@@ -10,11 +10,13 @@
 //!
 //! `givenName` has no size constraint, so an empty list is kept.
 
-use alloc::vec::Vec;
+use std::io::{self, Read, Write};
 
+use tc_asn1::extensions::Asn1ReaderDecode;
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SequenceOf, Children, Decode, DecodeContent, DecodeInner,
-    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Reader, Asn1SequenceOf, Asn1Writer, Decode, DecodeContent, DecodeInner, DecodingContext,
+    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 use tc_asn1_x500::DirectoryString;
 
@@ -29,7 +31,7 @@ use tc_asn1_x500::DirectoryString;
 ///     vec![DirectoryString::new("Erika")?],
 /// );
 /// assert_eq!(name.given_name().len(), 1);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SurAndGivenName {
@@ -58,11 +60,17 @@ impl SurAndGivenName {
 }
 
 impl DecodeContent for SurAndGivenName {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let surname = fields.get()?;
-        let given_name = fields.get()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
+        let surname = fields.field(context)?;
+        let given_name = fields.field(context)?;
+        fields.finish()?;
         Ok(Self {
             surname,
             given_name,
@@ -71,27 +79,27 @@ impl DecodeContent for SurAndGivenName {
 }
 
 impl DecodeInner for SurAndGivenName {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
 impl EncodeContent for SurAndGivenName {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.surname.encoded_len(rules) + self.given_name.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.surname.encode(rules, out)?;
-        at += self.given_name.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.surname.encode_to_writer(rules, out)?;
+        self.given_name.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
@@ -104,12 +112,16 @@ impl Tagged for SurAndGivenName {
 impl EncodeTagged for SurAndGivenName {}
 
 impl Encode for SurAndGivenName {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
@@ -122,7 +134,7 @@ impl Encode for SurAndGivenName {
 ///
 /// let pseudonym = NameOrPseudonym::Pseudonym(DirectoryString::new("Tux")?);
 /// assert_eq!(pseudonym.encode_to_vec(&EncodingOptions::DER)?, b"\x13\x03Tux");
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -134,60 +146,48 @@ pub enum NameOrPseudonym {
 }
 
 impl DecodeInner for NameOrPseudonym {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        if Asn1Ref::parse(buff, context)?.tag() == SurAndGivenName::TAG {
-            let (used, value) = SurAndGivenName::decode_inner(buff, context)?;
-            Ok((used, Self::SurAndGivenName(value)))
+    ) -> io::Result<Self> {
+        if reader.tag() == SurAndGivenName::TAG {
+            Ok(Self::SurAndGivenName(
+                SurAndGivenName::decode_inner_from_reader(reader, context)?,
+            ))
         } else {
-            let (used, value) = DirectoryString::decode_inner(buff, context)?;
-            Ok((used, Self::Pseudonym(value)))
+            Ok(Self::Pseudonym(DirectoryString::decode_inner_from_reader(
+                reader, context,
+            )?))
         }
     }
 }
 
 impl Decode for NameOrPseudonym {}
 
-impl EncodeContent for NameOrPseudonym {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        match self {
-            Self::SurAndGivenName(value) => value.content_len(rules),
-            Self::Pseudonym(value) => value.content_len(rules),
-        }
-    }
-
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        match self {
-            Self::SurAndGivenName(value) => value.encode_content(rules, out),
-            Self::Pseudonym(value) => value.encode_content(rules, out),
-        }
-    }
-}
-
-impl EncodeTagged for NameOrPseudonym {}
-
 // Each alternative writes its own tag.
 impl Encode for NameOrPseudonym {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::SurAndGivenName(value) => value.encoded_len(rules),
             Self::Pseudonym(value) => value.encoded_len(rules),
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::SurAndGivenName(value) => value.encode(rules, out),
-            Self::Pseudonym(value) => value.encode(rules, out),
+            Self::SurAndGivenName(value) => value.encode_to_writer(rules, out),
+            Self::Pseudonym(value) => value.encode_to_writer(rules, out),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
     use tc_asn1_x500::DirectoryString;
@@ -237,8 +237,8 @@ mod tests {
         ));
         assert!(NameOrPseudonym::decode_der(b"\x30\x03\x13\x01M", &options()).is_err());
         assert!(matches!(
-            NameOrPseudonym::decode_der(b"\x02\x01\x00", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(NameOrPseudonym::decode_der(b"\x02\x01\x00", &options())),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

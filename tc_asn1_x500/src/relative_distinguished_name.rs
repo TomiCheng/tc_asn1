@@ -10,12 +10,12 @@
 //! sorted by their encodings. X.501 also wants the attribute types within
 //! one RDN to be distinct; that is a profile check and is not enforced here.
 
-use alloc::vec::Vec;
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Error, Asn1Ref, Asn1SetOf, Decode, DecodeContent, DecodeInner, DecodingContext, Encode,
-    EncodeContent, EncodeTagged, EncodingOptions, Tagged,
+    Asn1Error, Asn1Reader, Asn1SetOf, Asn1Writer, Decode, DecodeContent, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged,
 };
 
 use crate::{AttributeType, AttributeTypeAndValue, AttributeValue};
@@ -39,7 +39,7 @@ use crate::{AttributeType, AttributeTypeAndValue, AttributeValue};
 /// let (_, decoded) = RelativeDistinguishedName::decode(&der, &DecodingOptions::default())?;
 /// assert!(!decoded.is_multi_valued());
 /// println!("{decoded}");   // CN=Alice
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RelativeDistinguishedName {
@@ -48,13 +48,8 @@ pub struct RelativeDistinguishedName {
 
 impl RelativeDistinguishedName {
     /// An empty set violates `SIZE (1..MAX)` and is `MalformedValue`.
-    pub fn new(attributes: Vec<AttributeTypeAndValue>) -> Result<Self, Asn1Error> {
-        if attributes.is_empty() {
-            return Err(Asn1Error::MalformedValue);
-        }
-        Ok(Self {
-            attributes: Asn1SetOf::new(attributes),
-        })
+    pub fn new(attributes: Vec<AttributeTypeAndValue>) -> io::Result<Self> {
+        Self::non_empty(Asn1SetOf::new(attributes))
     }
 
     /// The common case: one attribute.
@@ -67,6 +62,13 @@ impl RelativeDistinguishedName {
     /// The attributes in construction or wire order, never empty.
     pub fn attributes(&self) -> &[AttributeTypeAndValue] {
         self.attributes.members()
+    }
+
+    fn non_empty(attributes: Asn1SetOf<AttributeTypeAndValue>) -> io::Result<Self> {
+        if attributes.members().is_empty() {
+            return Err(Asn1Error::MalformedValue.into());
+        }
+        Ok(Self { attributes })
     }
 
     /// Whether there is more than one attribute, as in `CN=Alice+UID=alice`.
@@ -160,27 +162,26 @@ fn write_escaped(f: &mut fmt::Formatter<'_>, text: &str) -> fmt::Result {
 }
 
 impl DecodeContent for RelativeDistinguishedName {
-    /// Reads the attributes of an IMPLICIT RDN, without the outer tag and length.
-    /// An empty set returns [`Asn1Error::MalformedValue`]. Members are kept
-    /// in wire order.
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let attributes = Asn1SetOf::decode_content(value, context)?;
-        if attributes.members().is_empty() {
-            return Err(Asn1Error::MalformedValue);
-        }
-        Ok(Self { attributes })
+    const CONSTRUCTED: bool = true;
+
+    /// Reads the attributes of an IMPLICIT RDN, whose tag the caller has
+    /// checked. An empty set is [`Asn1Error::MalformedValue`]. Members are
+    /// kept in wire order.
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        Self::non_empty(Asn1SetOf::decode_content_from_reader(reader, context)?)
     }
 }
 
 impl DecodeInner for RelativeDistinguishedName {
     /// An empty SET is `MalformedValue`. Variable time: branches only on the structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        let value = Self::decode_content(element.value(), context)?;
-        Ok((element.total_len(), value))
+    ) -> io::Result<Self> {
+        Self::non_empty(Asn1SetOf::decode_inner_from_reader(reader, context)?)
     }
 }
 
@@ -191,32 +192,37 @@ impl Tagged for RelativeDistinguishedName {
 }
 
 impl EncodeContent for RelativeDistinguishedName {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.attributes.content_len(rules)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.attributes.encode_content_to_writer(rules, out)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.attributes.encode_content(rules, out)
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
+        self.attributes.content_len(rules)
     }
 }
 
 impl EncodeTagged for RelativeDistinguishedName {}
 
 impl Encode for RelativeDistinguishedName {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
-
     use tc_asn1::{
         Asn1Error, Asn1Integer, Asn1Object, Asn1Ref, Decode, DecodingContext, DecodingOptions,
         Encode, EncodingOptions, Implicit,
@@ -292,7 +298,7 @@ mod tests {
         let sequence = Asn1Ref::parse(b"\x30\x02\xa1\x00", &mut context).unwrap();
         let mut fields = sequence.children(&mut context).unwrap();
         assert!(matches!(
-            fields.get_implicit::<RelativeDistinguishedName>([0xA1]),
+            crate::test_util::asn1(fields.get_implicit::<RelativeDistinguishedName>([0xA1])),
             Err(Asn1Error::MalformedValue)
         ));
     }
@@ -350,11 +356,11 @@ mod tests {
     #[test]
     fn an_empty_set_is_rejected_when_built_or_decoded() {
         assert!(matches!(
-            RelativeDistinguishedName::new(Vec::new()),
+            crate::test_util::asn1(RelativeDistinguishedName::new(Vec::new())),
             Err(Asn1Error::MalformedValue)
         ));
         assert!(matches!(
-            RelativeDistinguishedName::decode(b"\x31\x00", &options()),
+            crate::test_util::asn1(RelativeDistinguishedName::decode(b"\x31\x00", &options())),
             Err(Asn1Error::MalformedValue)
         ));
     }
@@ -364,7 +370,7 @@ mod tests {
         let mut as_sequence: Vec<u8> = SINGLE.to_vec();
         as_sequence[0] = 0x30;
         assert!(matches!(
-            RelativeDistinguishedName::decode(&as_sequence, &options()),
+            crate::test_util::asn1(RelativeDistinguishedName::decode(&as_sequence, &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }

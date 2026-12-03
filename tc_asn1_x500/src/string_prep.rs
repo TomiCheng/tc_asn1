@@ -9,8 +9,6 @@
 //! such as a precomposed and a decomposed accent, or `ß` and `ss`, does not
 //! match.
 
-use alloc::string::String;
-
 /// Whether two texts match after preparation. Text that preparation
 /// rejects matches only identical text, which keeps the relation an
 /// equivalence.

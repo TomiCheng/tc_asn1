@@ -79,17 +79,24 @@ fn fractions_are_truncated_and_a_leap_second_becomes_59() {
     );
 }
 
+fn asn1_error(error: std::io::Error) -> Asn1Error {
+    *error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Asn1Error>())
+        .expect("an Asn1Error")
+}
+
 #[test]
 fn years_outside_each_types_range_are_rejected() {
     for instant in [utc(1949, 12, 31, 23, 59, 59), utc(2050, 1, 1, 0, 0, 0)] {
         assert_eq!(
-            Asn1UtcTime::try_from(instant),
+            Asn1UtcTime::try_from(instant).map_err(asn1_error),
             Err(Asn1Error::MalformedValue)
         );
     }
     for instant in [utc(-1, 12, 31, 23, 59, 59), utc(10000, 1, 1, 0, 0, 0)] {
         assert_eq!(
-            Asn1GeneralizedTime::try_from(instant),
+            Asn1GeneralizedTime::try_from(instant).map_err(asn1_error),
             Err(Asn1Error::MalformedValue)
         );
     }

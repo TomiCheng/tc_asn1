@@ -19,13 +19,10 @@
 //! let (_, decoded) = Name::decode(&der, &DecodingOptions::default())?;
 //! assert_eq!(decoded.to_string(), "CN=Alice,O=Example,C=TW");
 //! assert!(decoded.equivalent(&"cn=alice, o=EXAMPLE, c=TW".parse()?));
-//! # Ok::<(), tc_asn1::Asn1Error>(())
+//! # Ok::<(), std::io::Error>(())
 //! ```
 
-#![no_std]
 #![deny(missing_docs)]
-
-extern crate alloc;
 
 mod attribute;
 mod attribute_type;
@@ -34,6 +31,8 @@ mod directory_string;
 mod name;
 mod relative_distinguished_name;
 mod string_prep;
+#[cfg(test)]
+mod test_util;
 
 pub use attribute::Attribute;
 pub use attribute_type::AttributeType;

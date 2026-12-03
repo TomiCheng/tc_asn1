@@ -12,13 +12,14 @@
 //!
 //! `policyAuthority` is IMPLICIT. As in Bouncy Castle, every value must use the
 //! same alternative; a mix is `MalformedValue`. An empty list is kept.
+use std::io::{self, Read, Write};
+use std::mem;
 
-use alloc::vec::Vec;
-use core::mem;
-
+use tc_asn1::extensions::Asn1ReaderDecode;
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
-    Asn1Error, Asn1OctetString, Asn1Oid, Asn1Ref, Asn1SequenceOf, Asn1Utf8String, Children, Decode,
-    DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
+    Asn1Error, Asn1OctetString, Asn1Oid, Asn1Reader, Asn1SequenceOf, Asn1Utf8String, Asn1Writer,
+    Decode, DecodeContent, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
     EncodingOptions, Implicit, Tagged, tag,
 };
 
@@ -39,25 +40,20 @@ pub enum IetfAttrValue {
 }
 
 impl DecodeInner for IetfAttrValue {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
+    ) -> io::Result<Self> {
         // BER may send OCTET STRING and UTF8String in constructed form
-        Ok(match Asn1Ref::parse(buff, context)?.tag() {
-            [0x04] | [0x24] => {
-                let (used, value) = Asn1OctetString::decode_inner(buff, context)?;
-                (used, Self::Octets(value))
+        Ok(match reader.tag() {
+            [0x04 | 0x24] => {
+                Self::Octets(Asn1OctetString::decode_inner_from_reader(reader, context)?)
             }
-            [0x06] => {
-                let (used, value) = Asn1Oid::decode_inner(buff, context)?;
-                (used, Self::Oid(value))
+            [0x06] => Self::Oid(Asn1Oid::decode_inner_from_reader(reader, context)?),
+            [0x0c | 0x2c] => {
+                Self::String(Asn1Utf8String::decode_inner_from_reader(reader, context)?)
             }
-            [0x0c] | [0x2c] => {
-                let (used, value) = Asn1Utf8String::decode_inner(buff, context)?;
-                (used, Self::String(value))
-            }
-            _ => return Err(Asn1Error::UnexpectedTag),
+            _ => return Err(Asn1Error::UnexpectedTag.into()),
         })
     }
 }
@@ -65,7 +61,7 @@ impl DecodeInner for IetfAttrValue {
 impl Decode for IetfAttrValue {}
 
 impl EncodeContent for IetfAttrValue {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::Octets(value) => value.content_len(rules),
             Self::Oid(value) => value.content_len(rules),
@@ -73,11 +69,15 @@ impl EncodeContent for IetfAttrValue {
         }
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::Octets(value) => value.encode_content(rules, out),
-            Self::Oid(value) => value.encode_content(rules, out),
-            Self::String(value) => value.encode_content(rules, out),
+            Self::Octets(value) => value.encode_content_to_writer(rules, out),
+            Self::Oid(value) => value.encode_content_to_writer(rules, out),
+            Self::String(value) => value.encode_content_to_writer(rules, out),
         }
     }
 }
@@ -86,7 +86,7 @@ impl EncodeTagged for IetfAttrValue {}
 
 // Each alternative writes its own tag, so CER segmentation stays with the string types.
 impl Encode for IetfAttrValue {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::Octets(value) => value.encoded_len(rules),
             Self::Oid(value) => value.encoded_len(rules),
@@ -94,11 +94,15 @@ impl Encode for IetfAttrValue {
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::Octets(value) => value.encode(rules, out),
-            Self::Oid(value) => value.encode(rules, out),
-            Self::String(value) => value.encode(rules, out),
+            Self::Octets(value) => value.encode_to_writer(rules, out),
+            Self::Oid(value) => value.encode_to_writer(rules, out),
+            Self::String(value) => value.encode_to_writer(rules, out),
         }
     }
 }
@@ -116,7 +120,7 @@ impl Encode for IetfAttrValue {
 ///     ],
 /// )?;
 /// assert_eq!(groups.values().len(), 2);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct IetfAttrSyntax {
@@ -129,11 +133,11 @@ impl IetfAttrSyntax {
     pub fn new(
         policy_authority: Option<GeneralNames>,
         values: Vec<IetfAttrValue>,
-    ) -> Result<Self, Asn1Error> {
+    ) -> io::Result<Self> {
         if let Some(first) = values.first() {
             let kind = mem::discriminant(first);
             if values.iter().any(|value| mem::discriminant(value) != kind) {
-                return Err(Asn1Error::MalformedValue);
+                return Err(Asn1Error::MalformedValue.into());
             }
         }
         Ok(Self {
@@ -154,42 +158,48 @@ impl IetfAttrSyntax {
 }
 
 impl DecodeContent for IetfAttrSyntax {
-    fn decode_content(value: &[u8], context: &mut DecodingContext) -> Result<Self, Asn1Error> {
-        let mut fields = Children::from_contents(value, context)?;
-        let policy_authority = fields.get_implicit_opt::<GeneralNames>(POLICY_AUTHORITY)?;
-        let values = fields.get::<Asn1SequenceOf<IetfAttrValue>>()?;
-        fields.end()?;
+    const CONSTRUCTED: bool = true;
+
+    fn decode_content_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
+        context: &mut DecodingContext,
+    ) -> io::Result<Self> {
+        let mut fields = Asn1SequenceReader::from_contents(reader);
+        fields.init()?;
+        let policy_authority =
+            fields.field_implicit_opt::<GeneralNames>(POLICY_AUTHORITY, context)?;
+        let values = fields.field::<Asn1SequenceOf<IetfAttrValue>>(context)?;
+        fields.finish()?;
         Self::new(policy_authority, values.into_elements())
     }
 }
 
 impl DecodeInner for IetfAttrSyntax {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(Self::TAG)?;
-        Ok((
-            element.total_len(),
-            Self::decode_content(element.value(), context)?,
-        ))
+    ) -> io::Result<Self> {
+        reader.decode_tagged(Self::TAG, context)
     }
 }
 
 impl EncodeContent for IetfAttrSyntax {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         self.policy_authority.as_ref().map_or(0, |value| {
             Implicit::new(POLICY_AUTHORITY, value).encoded_len(rules)
         }) + self.values.encoded_len(rules)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = 0;
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         if let Some(value) = &self.policy_authority {
-            at += Implicit::new(POLICY_AUTHORITY, value).encode(rules, &mut out[at..])?;
+            Implicit::new(POLICY_AUTHORITY, value).encode_to_writer(rules, out)?;
         }
-        at += self.values.encode(rules, &mut out[at..])?;
-        Ok(at)
+        self.values.encode_to_writer(rules, out)?;
+        Ok(())
     }
 }
 
@@ -202,18 +212,22 @@ impl Tagged for IetfAttrSyntax {
 impl EncodeTagged for IetfAttrSyntax {}
 
 impl Encode for IetfAttrSyntax {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use crate::test_util::{Failure, failure};
 
     use tc_asn1::{
         Asn1Error, Asn1OctetString, Asn1Utf8String, Decode, DecodingOptions, Encode,
@@ -263,18 +277,21 @@ mod tests {
     #[test]
     fn mixed_alternatives_are_rejected_when_constructed_or_decoded() {
         assert_eq!(
-            IetfAttrSyntax::new(
+            failure(IetfAttrSyntax::new(
                 None,
                 vec![
                     IetfAttrValue::Oid("1.2".parse().unwrap()),
                     IetfAttrValue::Octets(Asn1OctetString::new(&[0])),
                 ],
-            ),
-            Err(Asn1Error::MalformedValue)
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
         assert_eq!(
-            IetfAttrSyntax::decode_der(b"\x30\x08\x30\x06\x06\x01\x2a\x04\x01\x00", &options()),
-            Err(Asn1Error::MalformedValue)
+            failure(IetfAttrSyntax::decode_der(
+                b"\x30\x08\x30\x06\x06\x01\x2a\x04\x01\x00",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::MalformedValue))
         );
     }
 
@@ -285,8 +302,11 @@ mod tests {
             .1;
         assert!(empty.values().is_empty());
         assert!(matches!(
-            IetfAttrSyntax::decode_der(b"\x30\x05\x30\x03\x02\x01\x00", &options()),
-            Err(Asn1Error::UnexpectedTag)
+            failure(IetfAttrSyntax::decode_der(
+                b"\x30\x05\x30\x03\x02\x01\x00",
+                &options()
+            )),
+            Err(Failure::Asn1(Asn1Error::UnexpectedTag))
         ));
     }
 }

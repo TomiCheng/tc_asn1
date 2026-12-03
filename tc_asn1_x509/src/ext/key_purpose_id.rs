@@ -21,7 +21,7 @@ use tc_asn1::{Asn1Oid, NamedOid};
 /// assert_eq!(KeyPurposeId::SERVER_AUTH.name(), "serverAuth");
 /// assert_eq!(KeyPurposeId::SERVER_AUTH.oid().to_string(), "1.3.6.1.5.5.7.3.1");
 /// assert_eq!(KeyPurposeId::from_oid(&"1.3.6.1.5.5.7.3.2".parse()?), Some(KeyPurposeId::CLIENT_AUTH));
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct KeyPurposeId;
 
@@ -320,7 +320,6 @@ impl KeyPurposeId {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
 
     use super::KeyPurposeId;
 

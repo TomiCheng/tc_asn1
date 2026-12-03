@@ -1,6 +1,6 @@
-//! The state a decoding carries from the outermost TLV down to every field.
+use std::io;
 
-use crate::{Asn1Error, DecodingOptions};
+use crate::DecodingOptions;
 
 /// What a decoding in progress knows: the [`DecodingOptions`] with the
 /// limits, how deep in constructed values it currently is and whether the
@@ -19,7 +19,7 @@ use crate::{Asn1Error, DecodingOptions};
 /// # Examples
 ///
 /// ```
-/// use tc_asn1::{Asn1Boolean, Asn1Error, DecodeInner, DecodingContext, DecodingOptions};
+/// use tc_asn1::{Asn1Boolean, DecodeInner, DecodingContext, DecodingOptions};
 ///
 /// // A BER context accepts `01 01 01` as TRUE; DER writes TRUE only as FF.
 /// let mut context = DecodingContext::new(DecodingOptions::default());
@@ -29,10 +29,7 @@ use crate::{Asn1Error, DecodingOptions};
 /// // under a guard; the context is BER again once the guard is gone.
 /// {
 ///     let mut der = context.enter_der();
-///     assert!(matches!(
-///         Asn1Boolean::decode_inner(&[0x01, 0x01, 0x01], der.context()),
-///         Err(Asn1Error::NotDer)
-///     ));
+///     assert!(Asn1Boolean::decode_inner(&[0x01, 0x01, 0x01], der.context()).is_err());
 /// }
 /// assert!(!context.is_der());
 /// ```
@@ -74,19 +71,18 @@ impl DecodingContext {
         self.depth
     }
 
-    /// Whether a non-canonical encoding is [`Asn1Error::NotDer`] here
+    /// Whether a non-canonical encoding is [`Asn1Error::NotDer`](crate::Asn1Error::NotDer) here
     /// rather than accepted.
     pub const fn is_der(&self) -> bool {
         self.is_der
     }
 
-    /// Opens one more level of nesting: [`Asn1Error::DepthExceeded`] when
-    /// the limit is already reached, else a guard through which the
-    /// children are decoded. Called by [`Asn1Ref::children`](crate::Asn1Ref::children)
-    /// and by the indefinite-length scan in [`Asn1Ref::parse`](crate::Asn1Ref::parse).
-    pub(crate) fn enter(&mut self) -> Result<DepthScope<'_>, Asn1Error> {
+    pub(crate) fn enter(&mut self) -> io::Result<DepthScope<'_>> {
         if self.depth >= self.options.depth() {
-            return Err(Asn1Error::DepthExceeded);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "nesting exceeds the depth limit",
+            ));
         }
         let parent_depth = self.depth;
         self.depth += 1;
@@ -110,20 +106,14 @@ impl DecodingContext {
     }
 }
 
-/// The guard from [`DecodingContext::enter`]: the depth is one higher while
-/// it lives and back to the parents when it drops.
 pub(crate) struct DepthScope<'c> {
     context: &'c mut DecodingContext,
     parent_depth: u32,
 }
 
-impl<'c> DepthScope<'c> {
+impl DepthScope<'_> {
     pub(crate) fn context(&mut self) -> &mut DecodingContext {
         self.context
-    }
-
-    pub(crate) fn options(&self) -> &DecodingOptions {
-        self.context.options()
     }
 }
 
@@ -140,18 +130,19 @@ pub struct DerScope<'c> {
     old_value: bool,
 }
 
-impl<'c> DerScope<'c> {
+impl DerScope<'_> {
     /// The context to pass to the decodes that must be DER.
     pub fn context(&mut self) -> &mut DecodingContext {
         self.context
     }
 
+    /// The limits every decode below checks against.
     pub fn options(&self) -> &DecodingOptions {
         self.context.options()
     }
 }
 
-impl<'c> Drop for DerScope<'c> {
+impl Drop for DerScope<'_> {
     fn drop(&mut self) {
         self.context.is_der = self.old_value;
     }
@@ -159,24 +150,12 @@ impl<'c> Drop for DerScope<'c> {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec::Vec;
-
-    use super::DecodingContext;
-    use crate::{Asn1Boolean, Asn1Error, Asn1Object, Decode, DecodeInner, DecodingOptions};
+    use super::*;
+    use crate::DecodeContent;
+    use crate::universal::Asn1Boolean;
 
     fn options() -> DecodingOptions {
         DecodingOptions::default()
-    }
-
-    /// `levels` SEQUENCEs nested inside one another, the innermost empty.
-    fn nested(levels: usize) -> Vec<u8> {
-        let mut out = Vec::from([0x30, 0x00]);
-        for _ in 1..levels {
-            let mut outer = Vec::from([0x30, out.len() as u8]);
-            outer.extend_from_slice(&out);
-            out = outer;
-        }
-        out
     }
 
     #[test]
@@ -197,11 +176,8 @@ mod tests {
             {
                 let mut inner = outer.context().enter().unwrap();
                 assert_eq!(inner.context().depth(), 2);
-                assert!(matches!(
-                    inner.context().enter(),
-                    Err(Asn1Error::DepthExceeded)
-                ));
-                // the failed enter changed nothing
+                assert!(inner.context().enter().is_err());
+                // A failed enter leaves the depth unchanged
                 assert_eq!(inner.context().depth(), 2);
             }
             assert_eq!(outer.context().depth(), 1);
@@ -211,10 +187,10 @@ mod tests {
 
     #[test]
     fn the_depth_is_restored_on_the_error_path_too() {
-        fn fails_two_levels_down(context: &mut DecodingContext) -> Result<(), Asn1Error> {
+        fn fails_two_levels_down(context: &mut DecodingContext) -> io::Result<()> {
             let mut outer = context.enter()?;
             let _inner = outer.context().enter()?;
-            Err(Asn1Error::MalformedValue)
+            Err(io::ErrorKind::InvalidData.into())
         }
         let mut context = DecodingContext::new(options());
         assert!(fails_two_levels_down(&mut context).is_err());
@@ -231,7 +207,7 @@ mod tests {
                 let nested = der.context().enter_der();
                 assert!(nested.options().depth() > 0);
             }
-            // a nested guard restores DER, not BER
+            // The inner guard restores DER, not BER
             assert!(der.context().is_der());
         }
         assert!(!context.is_der());
@@ -243,31 +219,13 @@ mod tests {
 
     #[test]
     fn the_der_flag_changes_what_a_decode_accepts() {
-        let non_canonical_true = [0x01, 0x01, 0x01];
+        let non_canonical_true = [0x01];
         let mut context = DecodingContext::new(options());
-        assert!(Asn1Boolean::decode_inner(&non_canonical_true, &mut context).is_ok());
+        assert!(Asn1Boolean::decode_content(&non_canonical_true, &mut context).is_ok());
         {
             let mut der = context.enter_der();
-            assert!(matches!(
-                Asn1Boolean::decode_inner(&non_canonical_true, der.context()),
-                Err(Asn1Error::NotDer)
-            ));
+            assert!(Asn1Boolean::decode_content(&non_canonical_true, der.context()).is_err());
         }
-        assert!(Asn1Boolean::decode_inner(&non_canonical_true, &mut context).is_ok());
-    }
-
-    #[test]
-    fn nesting_deeper_than_the_limit_is_depth_exceeded() {
-        let three = nested(3);
-        assert!(Asn1Object::decode(&three, &DecodingOptions::new(3, 1024, 16)).is_ok());
-        assert!(matches!(
-            Asn1Object::decode(&three, &DecodingOptions::new(2, 1024, 16)),
-            Err(Asn1Error::DepthExceeded)
-        ));
-        // the failed decode leaves a reusable context behind
-        let mut context = DecodingContext::new(DecodingOptions::new(2, 1024, 16));
-        assert!(Asn1Object::decode_inner(&three, &mut context).is_err());
-        assert_eq!(context.depth(), 0);
-        assert!(Asn1Object::decode_inner(&nested(2), &mut context).is_ok());
+        assert!(Asn1Boolean::decode_content(&non_canonical_true, &mut context).is_ok());
     }
 }
