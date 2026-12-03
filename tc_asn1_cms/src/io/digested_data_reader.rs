@@ -89,9 +89,13 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
     /// Nothing is read until [`init`](Self::init). Constant time: reads
     /// nothing.
     pub fn new(reader: A, context: &DecodingContext) -> Self {
+        Self::with_der(reader, context.is_der())
+    }
+
+    pub(super) fn with_der(reader: A, der: bool) -> Self {
         Self {
             source: Source::Reader(reader),
-            der: context.is_der(),
+            der,
             step: Step::New,
             _read: PhantomData,
         }
@@ -204,6 +208,11 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
         let digest = read_field(reader_of(&mut self.source)?, context)?;
         self.step = Step::Digest;
         Ok(digest)
+    }
+
+    // Whether finish can be called: a parent checks before taking the reader back
+    pub(super) fn is_finishable(&self) -> bool {
+        self.step == Step::Digest
     }
 
     /// Reads the end of the SEQUENCE and gives back the reader, past this

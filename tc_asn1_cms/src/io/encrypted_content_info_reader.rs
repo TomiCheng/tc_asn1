@@ -89,9 +89,13 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
     /// given it by its parent. Nothing is read until [`init`](Self::init).
     /// Constant time: reads nothing.
     pub fn new(reader: A, context: &DecodingContext) -> Self {
+        Self::with_der(reader, context.is_der())
+    }
+
+    pub(super) fn with_der(reader: A, der: bool) -> Self {
         Self {
             source: Source::Reader(reader),
-            der: context.is_der(),
+            der,
             step: Step::New,
             _read: PhantomData,
         }
@@ -199,6 +203,11 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
         self.source = Source::Content(octets);
         self.step = Step::Content;
         Ok(())
+    }
+
+    // Whether finish can be called: a parent checks before taking the reader back
+    pub(super) fn is_finishable(&self) -> bool {
+        matches!(self.step, Step::Algorithm | Step::Content | Step::NoContent)
     }
 
     /// Reads the end of the SEQUENCE and gives back the reader, past this

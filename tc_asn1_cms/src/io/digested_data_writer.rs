@@ -184,6 +184,11 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> DigestedDataWriter<'r, W, A> {
         Ok(())
     }
 
+    // Whether finish can be called: a parent checks before taking the writer back
+    pub(super) fn is_finishable(&self) -> bool {
+        self.step == Step::Digest
+    }
+
     /// Ends the SEQUENCE and gives back the writer, past this value. Called
     /// after [`write_digest`](Self::write_digest). Variable time: branches
     /// only on the encoding structure.

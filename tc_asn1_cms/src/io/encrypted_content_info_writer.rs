@@ -168,6 +168,11 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> EncryptedContentInfoWriter<'r, W
         Ok(())
     }
 
+    // Whether finish can be called: a parent checks before taking the writer back
+    pub(super) fn is_finishable(&self) -> bool {
+        matches!(self.step, Step::Algorithm | Step::Content)
+    }
+
     /// Ends `encryptedContent` when it was opened, then the SEQUENCE, and
     /// gives back the writer, past this value. Called after
     /// [`write_content_encryption_algorithm`](Self::write_content_encryption_algorithm).
