@@ -9,7 +9,7 @@ use tc_asn1::{
 };
 
 use super::support::{
-    Ahead, Child, Slot, check_sequence, left_over, misuse, read_end, read_failed,
+    Ahead, Child, Slot, check_sequence, guard_read, left_over, misuse, read_end, read_failed,
 };
 use super::{
     AuthEnvelopedDataReader, AuthenticatedDataReader, CompressedDataReader, DigestedDataReader,
@@ -135,7 +135,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> ContentInfoReader<R, A> {
             return Err(misuse("init once, first"));
         }
         let der = self.der;
-        check_sequence(self.reader()?, der)?;
+        let result = check_sequence(self.reader()?, der);
+        guard_read(&mut self.slot, result)?;
         self.step = Step::Init;
         Ok(())
     }
@@ -149,7 +150,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> ContentInfoReader<R, A> {
             return Err(misuse("read_content_type right after init"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let content_type: Asn1Oid = self.ahead.field(reader, context)?;
+        let content_type = self.ahead.field::<_, Asn1Oid>(reader, context);
+        let content_type = guard_read(&mut self.slot, content_type)?;
         self.content_type = Some(content_type.clone());
         self.step = Step::ContentType;
         Ok(content_type)
@@ -187,8 +189,9 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> ContentInfoReader<R, A> {
             return Ok(None);
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let content = Asn1Any::decode_inner_from_reader(reader, context)?;
-        read_end(reader)?;
+        let content = Asn1Any::decode_inner_from_reader(reader, context)
+            .and_then(|content| read_end(reader).map(|()| content));
+        let content = guard_read(&mut self.slot, content)?;
         self.step = Step::Read;
         Ok(Some(content))
     }
@@ -211,7 +214,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> ContentInfoReader<R, A> {
         if self.step == Step::ContentType {
             let data = expected.oid() == ContentType::DATA.oid();
             if self.enter_content(data)? {
-                self.slot.open(read_failed, open)?;
+                let opened = self.slot.open(read_failed, open);
+                guard_read(&mut self.slot, opened)?;
                 self.step = Step::Content;
             } else {
                 self.step = Step::NoContent;
@@ -226,6 +230,11 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> ContentInfoReader<R, A> {
     // Reads the element after contentType; when it is [0], reads the value inside
     // it, the OCTET STRING of id-data when `data`. False when the SEQUENCE ends
     fn enter_content(&mut self, data: bool) -> io::Result<bool> {
+        let entered = self.enter(data);
+        guard_read(&mut self.slot, entered)
+    }
+
+    fn enter(&mut self, data: bool) -> io::Result<bool> {
         let reader = self.slot.here(read_failed)?.borrow_mut();
         if !self.ahead.advance(reader)? {
             return Ok(false);
@@ -261,24 +270,34 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> ContentInfoReader<R, A> {
     /// read its last field. An element after the content is `InvalidData`.
     /// Variable time: branches only on the encoding structure.
     pub fn finish(mut self) -> io::Result<A> {
+        if !matches!(
+            self.step,
+            Step::ContentType | Step::Content | Step::NoContent | Step::Read
+        ) {
+            return Err(misuse("finish after read_content_type"));
+        }
+        if self.step == Step::Content {
+            self.slot.close(read_failed, CHILD_NOT_DONE)?;
+        }
+        let ended = self.end();
+        guard_read(&mut self.slot, ended)?;
+        self.slot.into_held(read_failed, CHILD_NOT_DONE)
+    }
+
+    // Reads past the content left unread and through the end of the SEQUENCE
+    fn end(&mut self) -> io::Result<()> {
+        let reader = self.slot.here(read_failed)?.borrow_mut();
         match self.step {
             Step::ContentType => {
-                let reader = self.slot.here(read_failed)?.borrow_mut();
                 if self.ahead.next_is(reader, CONTENT)? {
                     self.ahead.take(reader)?;
                     reader.skip()?;
                 }
             }
-            Step::Content => {
-                self.slot.close(read_failed, CHILD_NOT_DONE)?;
-                read_end(self.slot.here(read_failed)?.borrow_mut())?;
-            }
-            Step::NoContent | Step::Read => {}
-            _ => return Err(misuse("finish after read_content_type")),
+            Step::Content => read_end(reader)?,
+            _ => {}
         }
-        let reader = self.slot.here(read_failed)?.borrow_mut();
-        self.ahead.end(reader)?;
-        self.slot.into_held(read_failed, CHILD_NOT_DONE)
+        self.ahead.end(reader)
     }
 
     fn reader(&mut self) -> io::Result<&mut Asn1Reader<R>> {

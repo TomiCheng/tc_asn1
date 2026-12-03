@@ -62,6 +62,25 @@ pub(super) fn write_failed() -> io::Error {
     io::Error::other("an earlier write failed")
 }
 
+// Gives `result` back; an error other than a call out of order leaves the reader
+// underneath failed, and the stream failed with it
+pub(super) fn guard_read<R: Read, A: BorrowMut<Asn1Reader<R>>, C, T>(
+    slot: &mut Slot<A, C>,
+    result: io::Result<T>,
+) -> io::Result<T> {
+    match result {
+        Err(error) if error.kind() != io::ErrorKind::InvalidInput => {
+            let result = match slot {
+                Slot::Here(held) => held.borrow_mut().guard(Err(error)),
+                _ => Err(error),
+            };
+            *slot = Slot::Gone;
+            result
+        }
+        result => result,
+    }
+}
+
 // Where a reader stands between the fields of a SEQUENCE: one element is
 // read ahead to tell whether an OPTIONAL field is there
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

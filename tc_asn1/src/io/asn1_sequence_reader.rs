@@ -114,6 +114,15 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         if !matches!(self.next, Next::New) {
             return Err(misuse("init once, before the fields"));
         }
+        self.reader.borrow().usable()?;
+        let result = self.check_node();
+        self.guard(result)?;
+        self.next = Next::Unread;
+        Ok(())
+    }
+
+    // The checks init makes of the node the reader is at
+    fn check_node(&mut self) -> io::Result<()> {
         let current = self.reader.borrow_mut();
         match &self.check {
             Check::Tag { tag, der } => {
@@ -142,15 +151,16 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
                 None => return Err(misuse("init only after read gives Begin")),
             },
         }
-        self.next = Next::Unread;
         Ok(())
     }
 
     /// A required field: the next element as a `T`. A SEQUENCE that ends
     /// first is `UnexpectedEof`.
     pub fn field<T: DecodeInner>(&mut self, context: &mut DecodingContext) -> io::Result<T> {
-        let reader = self.take()?;
-        T::decode_inner_from_reader(reader, context)
+        let result = self
+            .take()
+            .and_then(|reader| T::decode_inner_from_reader(reader, context));
+        self.guard(result)
     }
 
     /// An OPTIONAL field: read only when the next element carries `T::TAG`,
@@ -174,7 +184,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         context: &mut DecodingContext,
     ) -> io::Result<T> {
         let value = self.field_opt(context)?;
-        or_default(value, default, context)
+        let result = or_default(value, default, context);
+        self.guard(result)
     }
 
     /// The next element whatever its tag, `None` at the end: for a trailing
@@ -198,10 +209,13 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         context: &mut DecodingContext,
     ) -> io::Result<T> {
         if !self.next_is(tag.as_ref())? {
-            return Err(self.missing());
+            let missing = self.missing();
+            return self.guard(Err(missing));
         }
-        let reader = self.take()?;
-        reader.decode_explicit(context)
+        let result = self
+            .take()
+            .and_then(|reader| reader.decode_explicit(context));
+        self.guard(result)
     }
 
     /// A `[n] EXPLICIT T OPTIONAL` field: the value inside when the next
@@ -229,7 +243,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         context: &mut DecodingContext,
     ) -> io::Result<T> {
         let value = self.field_explicit_opt(tag, context)?;
-        or_default(value, default, context)
+        let result = or_default(value, default, context);
+        self.guard(result)
     }
 
     /// A `[n] IMPLICIT T` field; `tag` replaces T's own (`[0x81]` for `[1]`
@@ -240,13 +255,16 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         context: &mut DecodingContext,
     ) -> io::Result<T> {
         if !self.next_is(tag.as_ref())? {
-            return Err(self.missing());
+            let missing = self.missing();
+            return self.guard(Err(missing));
         }
-        let reader = self.take()?;
-        if context.is_der() && !reader.is_der_length() {
-            return Err(Asn1Error::NotDer.into());
-        }
-        T::decode_content_from_reader(reader, context)
+        let result = self.take().and_then(|reader| {
+            if context.is_der() && !reader.is_der_length() {
+                return Err(Asn1Error::NotDer.into());
+            }
+            T::decode_content_from_reader(reader, context)
+        });
+        self.guard(result)
     }
 
     /// A `[n] IMPLICIT T OPTIONAL` field: the contents decoded as `T` when
@@ -274,7 +292,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         context: &mut DecodingContext,
     ) -> io::Result<T> {
         let value = self.field_implicit_opt(tag, context)?;
-        or_default(value, default, context)
+        let result = or_default(value, default, context);
+        self.guard(result)
     }
 
     /// The identifier octets of the next element without taking it, `None`
@@ -293,10 +312,10 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
     /// `InvalidInput`, as are the field methods.
     pub fn finish(mut self) -> io::Result<A> {
         if self.advance()? {
-            return Err(io::Error::new(
+            return self.guard(Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "elements left after the last field",
-            ));
+            )));
         }
         Ok(self.reader)
     }
@@ -306,11 +325,12 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         if let Next::New = self.next {
             return Err(misuse("the fields after init"));
         }
+        self.reader.borrow().usable()?;
         if let Next::Unread = self.next {
             self.next = match self.reader.borrow_mut().read()? {
                 Some(Kind::End) => Next::Ended,
                 Some(_) => Next::Pending,
-                None => return Err(io::ErrorKind::UnexpectedEof.into()),
+                None => return self.guard(Err(io::ErrorKind::UnexpectedEof.into())),
             };
         }
         Ok(matches!(self.next, Next::Pending))
@@ -326,10 +346,15 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
     // The reader at the next element, which the caller then decodes
     fn take(&mut self) -> io::Result<&mut Asn1Reader<R>> {
         if !self.advance()? {
-            return Err(io::ErrorKind::UnexpectedEof.into());
+            return self.guard(Err(io::ErrorKind::UnexpectedEof.into()));
         }
         self.next = Next::Unread;
         Ok(self.reader.borrow_mut())
+    }
+
+    // Leaves the reader failed on an error other than a call out of order
+    fn guard<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
+        self.reader.borrow_mut().guard(result)
     }
 
     // A required tagged field that is absent: the SEQUENCE ended, or another element is there
@@ -552,12 +577,47 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(asn1_error(error), Asn1Error::UnexpectedTag);
+
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        fields.init().unwrap();
         let _: Asn1Boolean = fields.field(&mut context).unwrap();
         let error = fields
             .field_implicit::<Asn1BitString>([0x81], &mut context)
             .err()
             .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn after_an_error_in_the_input_every_field_fails_and_the_reader_underneath_too() {
+        let encoding = [0x30, 0x06, 0x02, 0x01, 0x05, 0x01, 0x01, 0xFF];
+        let mut context = der();
+        let mut reader = started(&encoding);
+        let mut fields = Asn1SequenceReader::with_reader(&mut reader, &context);
+        fields.init().unwrap();
+        let error = fields.field::<Asn1Boolean>(&mut context).err().unwrap();
+        assert_eq!(asn1_error(error), Asn1Error::UnexpectedTag);
+        let error = fields.field::<Asn1Integer>(&mut context).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(
+            fields.peek_tag().err().unwrap().kind(),
+            io::ErrorKind::Other
+        );
+        assert_eq!(fields.finish().err().unwrap().kind(), io::ErrorKind::Other);
+        assert_eq!(reader.read().unwrap_err().kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn a_call_out_of_order_leaves_the_fields_readable() {
+        let encoding = [0x30, 0x03, 0x02, 0x01, 0x05];
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context);
+        let error = fields.field::<Asn1Integer>(&mut context).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        fields.init().unwrap();
+        let five: Asn1Integer = fields.field(&mut context).unwrap();
+        assert_eq!(five, Asn1Integer::from(5));
+        fields.finish().unwrap();
     }
 
     #[test]

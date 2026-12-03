@@ -6,7 +6,7 @@ use tc_asn1::{Asn1Integer, Asn1Reader, Asn1SetOf, DecodingContext};
 use tc_asn1_x500::Attribute;
 
 use super::EncryptedContentInfoReader;
-use super::support::{Ahead, Slot, check_sequence, misuse, read_failed};
+use super::support::{Ahead, Slot, check_sequence, guard_read, misuse, read_failed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
@@ -113,7 +113,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedDataReader<R, A> {
             return Err(misuse("init once, first"));
         }
         let der = self.der;
-        check_sequence(self.reader()?, der)?;
+        let result = check_sequence(self.reader()?, der);
+        guard_read(&mut self.slot, result)?;
         self.step = Step::Init;
         Ok(())
     }
@@ -126,7 +127,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedDataReader<R, A> {
             return Err(misuse("read_version right after init"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let version = self.ahead.field(reader, context)?;
+        let version = self.ahead.field(reader, context);
+        let version = guard_read(&mut self.slot, version)?;
         self.step = Step::Version;
         Ok(version)
     }
@@ -142,7 +144,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedDataReader<R, A> {
         match self.step {
             Step::Version => {
                 let reader = self.slot.here(read_failed)?.borrow_mut();
-                self.ahead.take(reader)?;
+                let result = self.ahead.take(reader);
+                guard_read(&mut self.slot, result)?;
                 let der = self.der;
                 self.slot.open(read_failed, |reader| {
                     let mut info = EncryptedContentInfoReader::with_der(reader, der);
@@ -176,7 +179,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedDataReader<R, A> {
             "read_unprotected_attrs once encryptedContentInfo has read its algorithm",
         )?;
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let attrs = self.ahead.field_implicit_opt(reader, &[0xA1], context)?;
+        let attrs = self.ahead.field_implicit_opt(reader, &[0xA1], context);
+        let attrs = guard_read(&mut self.slot, attrs)?;
         self.step = Step::Attrs;
         Ok(attrs)
     }
@@ -195,7 +199,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedDataReader<R, A> {
             return Err(misuse("finish after read_unprotected_attrs"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        self.ahead.end(reader)?;
+        let result = self.ahead.end(reader);
+        guard_read(&mut self.slot, result)?;
         self.slot
             .into_held(read_failed, "finish after read_unprotected_attrs")
     }

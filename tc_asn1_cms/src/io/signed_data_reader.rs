@@ -6,7 +6,7 @@ use tc_asn1::{Asn1Integer, Asn1Reader, Asn1SetOf, DecodingContext};
 use tc_asn1_x509::alg::AlgorithmIdentifier;
 
 use super::EncapsulatedContentInfoReader;
-use super::support::{Ahead, Slot, check_sequence, misuse, read_failed};
+use super::support::{Ahead, Slot, check_sequence, guard_read, misuse, read_failed};
 use crate::content::{CertificateChoices, RevocationInfoChoice};
 use crate::signed::SignerInfo;
 
@@ -127,7 +127,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
             return Err(misuse("init once, first"));
         }
         let der = self.der;
-        check_sequence(self.reader()?, der)?;
+        let result = check_sequence(self.reader()?, der);
+        guard_read(&mut self.slot, result)?;
         self.step = Step::Init;
         Ok(())
     }
@@ -140,7 +141,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
             return Err(misuse("read_version right after init"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let version = self.ahead.field(reader, context)?;
+        let version = self.ahead.field(reader, context);
+        let version = guard_read(&mut self.slot, version)?;
         self.step = Step::Version;
         Ok(version)
     }
@@ -157,7 +159,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
             return Err(misuse("read_digest_algorithms right after read_version"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let algorithms = self.ahead.field(reader, context)?;
+        let algorithms = self.ahead.field(reader, context);
+        let algorithms = guard_read(&mut self.slot, algorithms)?;
         self.step = Step::DigestAlgorithms;
         Ok(algorithms)
     }
@@ -173,7 +176,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
         match self.step {
             Step::DigestAlgorithms => {
                 let reader = self.slot.here(read_failed)?.borrow_mut();
-                self.ahead.take(reader)?;
+                let result = self.ahead.take(reader);
+                guard_read(&mut self.slot, result)?;
                 let der = self.der;
                 self.slot.open(read_failed, |reader| {
                     let mut info = EncapsulatedContentInfoReader::with_der(reader, der);
@@ -209,7 +213,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
             "read_certificates once encapContentInfo has read its content type",
         )?;
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let certificates = self.ahead.field_implicit_opt(reader, &[0xA0], context)?;
+        let certificates = self.ahead.field_implicit_opt(reader, &[0xA0], context);
+        let certificates = guard_read(&mut self.slot, certificates)?;
         self.step = Step::Certificates;
         Ok(certificates)
     }
@@ -225,7 +230,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
             return Err(misuse("read_crls right after read_certificates"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let crls = self.ahead.field_implicit_opt(reader, &[0xA1], context)?;
+        let crls = self.ahead.field_implicit_opt(reader, &[0xA1], context);
+        let crls = guard_read(&mut self.slot, crls)?;
         self.step = Step::Crls;
         Ok(crls)
     }
@@ -242,7 +248,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
             return Err(misuse("read_signer_infos right after read_crls"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let signers = self.ahead.field(reader, context)?;
+        let signers = self.ahead.field(reader, context);
+        let signers = guard_read(&mut self.slot, signers)?;
         self.step = Step::SignerInfos;
         Ok(signers)
     }
@@ -260,7 +267,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> SignedDataReader<R, A> {
             return Err(misuse("finish after read_signer_infos"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        self.ahead.end(reader)?;
+        let result = self.ahead.end(reader);
+        guard_read(&mut self.slot, result)?;
         self.slot
             .into_held(read_failed, "finish after read_signer_infos")
     }

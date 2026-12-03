@@ -124,12 +124,14 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
         if reader.kind() != Some(Kind::Begin) {
             return Err(misuse("init only after read gives Begin"));
         }
-        if reader.tag() != tag::SEQUENCE {
-            return Err(Asn1Error::UnexpectedTag.into());
-        }
-        if self.der && !reader.is_der_length() {
-            return Err(Asn1Error::NotDer.into());
-        }
+        let checked = if reader.tag() != tag::SEQUENCE {
+            Err(Asn1Error::UnexpectedTag.into())
+        } else if self.der && !reader.is_der_length() {
+            Err(Asn1Error::NotDer.into())
+        } else {
+            Ok(())
+        };
+        self.guard(checked)?;
         self.step = Step::Init;
         Ok(())
     }
@@ -142,7 +144,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
         if self.step != Step::Init {
             return Err(misuse("read_content_type right after init"));
         }
-        let content_type = read_field(reader_of(&mut self.source)?, context)?;
+        let content_type = read_field(reader_of(&mut self.source)?, context);
+        let content_type = self.guard(content_type)?;
         self.step = Step::ContentType;
         Ok(content_type)
     }
@@ -159,7 +162,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
                 "read_content_encryption_algorithm right after read_content_type",
             ));
         }
-        let algorithm = read_field(reader_of(&mut self.source)?, context)?;
+        let algorithm = read_field(reader_of(&mut self.source)?, context);
+        let algorithm = self.guard(algorithm)?;
         self.step = Step::Algorithm;
         Ok(algorithm)
     }
@@ -189,6 +193,11 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
 
     // Reads the element after contentEncryptionAlgorithm and opens it when it is encryptedContent
     fn open_content(&mut self) -> io::Result<()> {
+        let opened = self.open_octets();
+        self.guard(opened)
+    }
+
+    fn open_octets(&mut self) -> io::Result<()> {
         let reader = reader_of(&mut self.source)?;
         match reader.read()? {
             Some(Kind::End) => {
@@ -241,9 +250,26 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
             Source::Gone => return Err(read_failed()),
         };
         if self.step == Step::Content {
-            read_end(reader.borrow_mut())?;
+            let ended = read_end(reader.borrow_mut());
+            reader.borrow_mut().guard(ended)?;
         }
         Ok(reader)
+    }
+
+    // Gives `result` back; an error other than a call out of order leaves the
+    // reader underneath failed, and this stream failed with it
+    fn guard<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
+        match result {
+            Err(error) if error.kind() != io::ErrorKind::InvalidInput => {
+                let result = match &mut self.source {
+                    Source::Reader(reader) => reader.borrow_mut().guard(Err(error)),
+                    _ => Err(error),
+                };
+                self.source = Source::Gone;
+                result
+            }
+            result => result,
+        }
     }
 }
 

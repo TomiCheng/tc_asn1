@@ -70,10 +70,13 @@ impl<R: Read> Asn1ReaderDecode for Asn1Reader<R> {
         &mut self,
         context: &mut DecodingContext,
     ) -> io::Result<T> {
-        if context.is_der() && !self.is_der_length() {
-            return Err(Asn1Error::NotDer.into());
-        }
-        T::decode_content_from_reader(self, context)
+        self.usable()?;
+        let result = if context.is_der() && !self.is_der_length() {
+            Err(Asn1Error::NotDer.into())
+        } else {
+            T::decode_content_from_reader(self, context)
+        };
+        self.guard(result)
     }
 
     fn decode_tagged<T: DecodeContent>(
@@ -81,28 +84,39 @@ impl<R: Read> Asn1ReaderDecode for Asn1Reader<R> {
         tag: &[u8],
         context: &mut DecodingContext,
     ) -> io::Result<T> {
+        self.usable()?;
         if tag.is_empty() || self.tag() != tag {
-            return Err(Asn1Error::UnexpectedTag.into());
+            return self.guard(Err(Asn1Error::UnexpectedTag.into()));
         }
         self.decode_contents(context)
     }
 
     fn decode_explicit<T: DecodeInner>(&mut self, context: &mut DecodingContext) -> io::Result<T> {
-        if context.is_der() && !self.is_der_length() {
-            return Err(Asn1Error::NotDer.into());
-        }
-        let value = match self.read()? {
-            Some(Kind::Begin | Kind::Primitive) => T::decode_inner_from_reader(self, context)?,
-            _ => return Err(io::ErrorKind::UnexpectedEof.into()),
-        };
-        match self.read()? {
-            Some(Kind::End) => Ok(value),
-            Some(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "elements left after the value in an EXPLICIT tag",
-            )),
-            None => Err(io::ErrorKind::UnexpectedEof.into()),
-        }
+        self.usable()?;
+        let result = explicit(self, context);
+        self.guard(result)
+    }
+}
+
+// The one value inside the EXPLICIT wrapper the reader is at
+fn explicit<R: Read, T: DecodeInner>(
+    reader: &mut Asn1Reader<R>,
+    context: &mut DecodingContext,
+) -> io::Result<T> {
+    if context.is_der() && !reader.is_der_length() {
+        return Err(Asn1Error::NotDer.into());
+    }
+    let value = match reader.read()? {
+        Some(Kind::Begin | Kind::Primitive) => T::decode_inner_from_reader(reader, context)?,
+        _ => return Err(io::ErrorKind::UnexpectedEof.into()),
+    };
+    match reader.read()? {
+        Some(Kind::End) => Ok(value),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "elements left after the value in an EXPLICIT tag",
+        )),
+        None => Err(io::ErrorKind::UnexpectedEof.into()),
     }
 }
 

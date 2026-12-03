@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use tc_asn1::io::Asn1OctetReader;
 use tc_asn1::{Asn1Error, Asn1Ia5String, Asn1Integer, Asn1Reader, DecodingContext, tag};
 
-use super::support::{Ahead, Slot, check_sequence, misuse, read_failed};
+use super::support::{Ahead, Slot, check_sequence, guard_read, misuse, read_failed};
 use crate::tsd::{Evidence, MetaData};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +113,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> TimeStampedDataReader<R, A> {
             return Err(misuse("init once, first"));
         }
         let der = self.der;
-        check_sequence(self.reader()?, der)?;
+        let result = check_sequence(self.reader()?, der);
+        guard_read(&mut self.slot, result)?;
         self.step = Step::Init;
         Ok(())
     }
@@ -126,7 +127,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> TimeStampedDataReader<R, A> {
             return Err(misuse("read_version right after init"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let version = self.ahead.field(reader, context)?;
+        let version = self.ahead.field(reader, context);
+        let version = guard_read(&mut self.slot, version)?;
         self.step = Step::Version;
         Ok(version)
     }
@@ -142,7 +144,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> TimeStampedDataReader<R, A> {
             return Err(misuse("read_data_uri right after read_version"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let uri = self.ahead.field_opt(reader, context)?;
+        let uri = self.ahead.field_opt(reader, context);
+        let uri = guard_read(&mut self.slot, uri)?;
         self.step = Step::DataUri;
         Ok(uri)
     }
@@ -158,7 +161,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> TimeStampedDataReader<R, A> {
             return Err(misuse("read_meta_data right after read_data_uri"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let meta_data = self.ahead.field_opt(reader, context)?;
+        let meta_data = self.ahead.field_opt(reader, context);
+        let meta_data = guard_read(&mut self.slot, meta_data)?;
         self.step = Step::MetaData;
         Ok(meta_data)
     }
@@ -184,6 +188,11 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> TimeStampedDataReader<R, A> {
 
     // Opens the content when the next element is one
     fn open_content(&mut self) -> io::Result<()> {
+        let opened = self.open_octets();
+        guard_read(&mut self.slot, opened)
+    }
+
+    fn open_octets(&mut self) -> io::Result<()> {
         let reader = self.slot.here(read_failed)?.borrow_mut();
         let constructed = self.ahead.next_is(reader, tag::CONSTRUCTED_OCTET_STRING)?;
         if !constructed && !self.ahead.next_is(reader, tag::OCTET_STRING)? {
@@ -219,7 +228,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> TimeStampedDataReader<R, A> {
         }
         self.slot.close(read_failed, "read_temporal_evidence")?;
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        let evidence = self.ahead.field(reader, context)?;
+        let evidence = self.ahead.field(reader, context);
+        let evidence = guard_read(&mut self.slot, evidence)?;
         self.step = Step::Evidence;
         Ok(evidence)
     }
@@ -238,7 +248,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> TimeStampedDataReader<R, A> {
             return Err(misuse("finish after read_temporal_evidence"));
         }
         let reader = self.slot.here(read_failed)?.borrow_mut();
-        self.ahead.end(reader)?;
+        let result = self.ahead.end(reader);
+        guard_read(&mut self.slot, result)?;
         self.slot
             .into_held(read_failed, "finish after read_temporal_evidence")
     }

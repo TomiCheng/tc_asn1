@@ -62,6 +62,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1BitStringReader<R, A> {
         }
         let (first, rest) = constructed(&self.tag)?;
         let reader = self.reader.borrow_mut();
+        reader.usable()?;
         if reader.header().is_empty() {
             return Err(misuse("init only after read gives Begin or Primitive"));
         }
@@ -71,11 +72,12 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1BitStringReader<R, A> {
         } else if read.split_first() == Some((&(first & !0x20), rest)) {
             false
         } else {
-            return Err(Asn1Error::UnexpectedTag.into());
+            return reader.guard(Err(Asn1Error::UnexpectedTag.into()));
         };
         self.depth = usize::from(constructed);
         if !constructed {
-            self.begin_segment()?;
+            let result = self.begin_segment();
+            self.reader.borrow_mut().guard(result)?;
         }
         self.started = true;
         Ok(())
@@ -131,6 +133,15 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Read for Asn1BitStringReader<R, A> {
         if buf.is_empty() || self.done {
             return Ok(0);
         }
+        let result = self.read_segments(buf);
+        self.reader.borrow_mut().guard(result)
+    }
+}
+
+impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1BitStringReader<R, A> {
+    // The next octets, from the segment the reader is in or the next one
+    fn read_segments(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.reader.borrow().usable()?;
         loop {
             if self.in_octets {
                 let read = self.reader.borrow_mut().value(buf)?;

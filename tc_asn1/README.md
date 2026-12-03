@@ -302,7 +302,7 @@ with, or what stands in for one.
 
 | Type | Role |
 | --- | --- |
-| `Asn1Reader` | Reads values from a `std::io::Read` one node at a time: `read` gives `Begin`, `Primitive` or `End`, then `header`, `length`, `value` and `skip` act on that node; the decoding limits are held as the input arrives |
+| `Asn1Reader` | Reads values from a `std::io::Read` one node at a time: `read` gives `Begin`, `Primitive` or `End`, then `header`, `length`, `value` and `skip` act on that node; the decoding limits are held as the input arrives. After an error other than a call out of order it fails for good, and `guard` lets a decoder over it fail it the same way |
 | `Asn1Writer` | Writes the TLV structure to a `std::io::Write`: `begin` and `primitive` with the identifier and length octets the caller chooses, `value`, `end`; it checks the structure, and the encoding rules belong to the types |
 | `Kind`, `Asn1Length`, `Asn1Class` | A node as the reader gives it, a definite or indefinite length, the class bits of an identifier |
 | `Asn1Ref` | One TLV borrowed from a buffer: tag, class, contents, end-of-contents octets, and the whole thing as `raw()` for a signature to cover |

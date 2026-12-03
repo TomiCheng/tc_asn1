@@ -24,6 +24,12 @@ around them.
     the input back. It holds every `DecodingOptions` limit as the input
     arrives. `is_der_length` tells whether the length was written as DER
     requires, which `length` alone cannot show.
+  - After an error other than `InvalidInput` the reader fails for good:
+    every later `read`, `value` and `skip` is an error, and so are the
+    streams in `io` over it and the decoding helpers, since the reader is
+    then inside a value with no way back. A call out of order leaves it as
+    it was. `guard` lets a decoder over the reader fail it the same way
+    when its own checks fail.
   - The writer writes the TLV structure the caller describes: `begin` and
     `primitive` with identifier octets and an `Asn1Length`, `value`, `end`
     and `flush`. It takes no `EncodingOptions`; the rules belong to the

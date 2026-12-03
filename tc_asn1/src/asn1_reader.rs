@@ -39,6 +39,15 @@ struct Level {
 /// is `UnexpectedEof`. The reader checks structure only, as BER; the DER rules
 /// are applied by the types decoded from it.
 ///
+/// Any other error leaves the reader somewhere inside a value with no way back
+/// to a known position, so it fails for good: every later
+/// [`read`](Self::read), [`value`](Self::value) and [`skip`](Self::skip) is an
+/// error, as are the streams in [`io`](crate::io) over it and the decoding
+/// helpers of this crate. That includes an error of the input underneath,
+/// such as `WouldBlock`, so a non-blocking source is not supported;
+/// `Interrupted` is retried. Only a call out of order leaves the reader as it
+/// was.
+///
 /// It reads exactly the octets of each value and nothing past them, a header
 /// an octet at a time, so wrap an unbuffered source in a
 /// [`std::io::BufReader`]. Variable time, for public values only: it branches
@@ -90,6 +99,7 @@ pub struct Asn1Reader<R: Read> {
     levels: Vec<Level>,
     position: u64,
     pending: u64,
+    failed: bool,
 }
 
 impl<R: Read> Asn1Reader<R> {
@@ -103,6 +113,7 @@ impl<R: Read> Asn1Reader<R> {
             levels: Vec::new(),
             position: 0,
             pending: 0,
+            failed: false,
         }
     }
 
@@ -114,6 +125,31 @@ impl<R: Read> Asn1Reader<R> {
 
     pub(crate) fn options(&self) -> &DecodingOptions {
         &self.options
+    }
+
+    // An error unless an earlier one left the reader failed
+    pub(crate) fn usable(&self) -> io::Result<()> {
+        if self.failed {
+            return Err(failed());
+        }
+        Ok(())
+    }
+
+    /// Gives `result` back, and when it is an error other than
+    /// `io::ErrorKind::InvalidInput` leaves the reader failed, as its own
+    /// errors do. For a decoder over the reader whose own checks fail, such as
+    /// a stream of a schema that finds the wrong tag: the reader is then
+    /// somewhere inside a value, and every later read is an error rather than
+    /// one taken from there. Constant time.
+    pub fn guard<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
+        if let Err(error) = &result {
+            if error.kind() != io::ErrorKind::InvalidInput {
+                self.failed = true;
+                self.header.clear();
+                self.length = None;
+            }
+        }
+        result
     }
 
     /// The identifier and length octets of the node the last
@@ -173,6 +209,12 @@ impl<R: Read> Asn1Reader<R> {
     /// that ends early is `UnexpectedEof`. Variable time: branches only on the
     /// lengths.
     pub fn value(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.usable()?;
+        let result = self.read_value(buf);
+        self.guard(result)
+    }
+
+    fn read_value(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if !self.header.first().is_some_and(|first| first & 0x20 == 0) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -207,12 +249,13 @@ impl<R: Read> Asn1Reader<R> {
     /// [`header`](Self::header) is empty. Variable time, for public values only:
     /// it branches on the structure.
     pub fn read(&mut self) -> io::Result<Option<Kind>> {
+        self.usable()?;
         let result = self.read_node();
         if result.is_err() {
             self.header.clear();
             self.length = None;
         }
-        result
+        self.guard(result)
     }
 
     /// Passes over the rest of the node the last [`read`](Self::read) gave: the
@@ -223,10 +266,11 @@ impl<R: Read> Asn1Reader<R> {
     /// [`header`](Self::header) is empty afterwards. Variable time, for public
     /// values only: it branches on the structure.
     pub fn skip(&mut self) -> io::Result<()> {
+        self.usable()?;
         let result = self.skip_node();
         self.header.clear();
         self.length = None;
-        result
+        self.guard(result)
     }
 
     fn skip_node(&mut self) -> io::Result<()> {
@@ -397,6 +441,10 @@ impl<R: Read> Asn1Reader<R> {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn failed() -> io::Error {
+    io::Error::other("an earlier read failed")
 }
 
 #[cfg(test)]
@@ -579,5 +627,42 @@ mod tests {
         let mut reader = Asn1Reader::new(&input[..], DecodingOptions::default());
         assert!(reader.read().is_err());
         assert!(reader.header().is_empty());
+    }
+
+    #[test]
+    fn after_an_error_in_the_input_every_read_value_and_skip_fails() {
+        // SEQUENCE { INTEGER with a reserved length octet }, then a NULL
+        let input = [0x30, 0x03, 0x02, 0xFF, 0x00, 0x05, 0x00];
+        let mut reader = Asn1Reader::new(&input[..], DecodingOptions::default());
+        assert_eq!(reader.read().unwrap(), Some(Kind::Begin));
+        assert_eq!(
+            reader.read().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(reader.read().unwrap_err().kind(), io::ErrorKind::Other);
+        assert_eq!(
+            reader.value(&mut [0; 4]).unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
+        assert_eq!(reader.skip().unwrap_err().kind(), io::ErrorKind::Other);
+        assert!(reader.header().is_empty());
+    }
+
+    #[test]
+    fn a_call_out_of_order_leaves_the_reader_usable() {
+        let input = [0x30, 0x03, 0x02, 0x01, 0x05];
+        let mut reader = Asn1Reader::new(&input[..], DecodingOptions::default());
+        assert_eq!(
+            reader.skip().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(reader.read().unwrap(), Some(Kind::Begin));
+        assert_eq!(
+            reader.value(&mut [0; 4]).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(reader.read().unwrap(), Some(Kind::Primitive));
+        assert_eq!(reader.read().unwrap(), Some(Kind::End));
+        assert_eq!(reader.read().unwrap(), None);
     }
 }

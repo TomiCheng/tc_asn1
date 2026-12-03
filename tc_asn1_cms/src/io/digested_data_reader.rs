@@ -123,12 +123,14 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
         if reader.kind() != Some(Kind::Begin) {
             return Err(misuse("init only after read gives Begin"));
         }
-        if reader.tag() != tag::SEQUENCE {
-            return Err(Asn1Error::UnexpectedTag.into());
-        }
-        if self.der && !reader.is_der_length() {
-            return Err(Asn1Error::NotDer.into());
-        }
+        let checked = if reader.tag() != tag::SEQUENCE {
+            Err(Asn1Error::UnexpectedTag.into())
+        } else if self.der && !reader.is_der_length() {
+            Err(Asn1Error::NotDer.into())
+        } else {
+            Ok(())
+        };
+        self.guard(checked)?;
         self.step = Step::Init;
         Ok(())
     }
@@ -140,7 +142,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
         if self.step != Step::Init {
             return Err(misuse("read_version right after init"));
         }
-        let version = read_field(reader_of(&mut self.source)?, context)?;
+        let version = read_field(reader_of(&mut self.source)?, context);
+        let version = self.guard(version)?;
         self.step = Step::Version;
         Ok(version)
     }
@@ -156,7 +159,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
         if self.step != Step::Version {
             return Err(misuse("read_digest_algorithm right after read_version"));
         }
-        let algorithm = read_field(reader_of(&mut self.source)?, context)?;
+        let algorithm = read_field(reader_of(&mut self.source)?, context);
+        let algorithm = self.guard(algorithm)?;
         self.step = Step::Algorithm;
         Ok(algorithm)
     }
@@ -183,6 +187,11 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
     }
 
     fn open_info(&mut self) -> io::Result<()> {
+        let opened = self.open_child();
+        self.guard(opened)
+    }
+
+    fn open_child(&mut self) -> io::Result<()> {
         match reader_of(&mut self.source)?.read()? {
             Some(Kind::Begin | Kind::Primitive) => {}
             _ => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -215,7 +224,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
             return Err(read_failed());
         };
         self.source = Source::Reader(info.finish()?);
-        let digest = read_field(reader_of(&mut self.source)?, context)?;
+        let digest = read_field(reader_of(&mut self.source)?, context);
+        let digest = self.guard(digest)?;
         self.step = Step::Digest;
         Ok(digest)
     }
@@ -236,8 +246,25 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> DigestedDataReader<R, A> {
         let Source::Reader(mut reader) = self.source else {
             return Err(read_failed());
         };
-        read_end(reader.borrow_mut())?;
+        let ended = read_end(reader.borrow_mut());
+        reader.borrow_mut().guard(ended)?;
         Ok(reader)
+    }
+
+    // Gives `result` back; an error other than a call out of order leaves the
+    // reader underneath failed, and this stream failed with it
+    fn guard<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
+        match result {
+            Err(error) if error.kind() != io::ErrorKind::InvalidInput => {
+                let result = match &mut self.source {
+                    Source::Reader(reader) => reader.borrow_mut().guard(Err(error)),
+                    _ => Err(error),
+                };
+                self.source = Source::Gone;
+                result
+            }
+            result => result,
+        }
     }
 }
 

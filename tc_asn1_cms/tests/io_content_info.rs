@@ -135,3 +135,44 @@ fn a_call_out_of_order_leaves_the_reader_usable() -> io::Result<()> {
     assert_eq!(content, b"hello");
     info.finish().map(drop)
 }
+
+#[test]
+fn after_an_error_in_the_input_the_content_info_and_the_reader_underneath_fail() {
+    // SEQUENCE { INTEGER 1 } where the content type should be
+    let encoding = [0x30, 0x03, 0x02, 0x01, 0x01];
+    let mut context = context();
+    let mut reader = started(&encoding).unwrap();
+    let mut info = ContentInfoReader::new(&mut reader, &context);
+    info.init().unwrap();
+    let error = info.read_content_type(&mut context).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    let error = info.read_content_type(&mut context).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Other);
+    assert!(info.finish().is_err());
+    assert_eq!(reader.read().unwrap_err().kind(), io::ErrorKind::Other);
+}
+
+#[test]
+fn after_an_error_in_the_content_the_content_info_and_the_reader_underneath_fail() {
+    let mut encoding = write(Some(b"hello")).unwrap();
+    // The first segment of the content becomes an INTEGER
+    let segment = encoding
+        .windows(2)
+        .position(|pair| pair == [0x04, 0x05])
+        .unwrap();
+    encoding[segment] = 0x02;
+    let mut context = context();
+    let mut reader = started(&encoding).unwrap();
+    let mut info = ContentInfoReader::new(&mut reader, &context);
+    info.init().unwrap();
+    info.read_content_type(&mut context).unwrap();
+    let error = info
+        .content_data()
+        .unwrap()
+        .unwrap()
+        .read_to_end(&mut Vec::new())
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(info.finish().err().unwrap().kind(), io::ErrorKind::Other);
+    assert_eq!(reader.read().unwrap_err().kind(), io::ErrorKind::Other);
+}

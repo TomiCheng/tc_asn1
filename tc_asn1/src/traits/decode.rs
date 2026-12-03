@@ -31,7 +31,8 @@ pub trait Decode: DecodeInner {
     fn decode_from_reader<R: Read>(reader: &mut Asn1Reader<R>) -> io::Result<Self> {
         let mut context = DecodingContext::new(reader.options().clone());
         read_node(reader)?;
-        Self::decode_inner_from_reader(reader, &mut context)
+        let result = Self::decode_inner_from_reader(reader, &mut context);
+        reader.guard(result)
     }
 
     /// [`decode_from_reader`](Self::decode_from_reader) under the DER rules:
@@ -40,7 +41,8 @@ pub trait Decode: DecodeInner {
     fn decode_der_from_reader<R: Read>(reader: &mut Asn1Reader<R>) -> io::Result<Self> {
         let mut context = DecodingContext::new_der(reader.options().clone());
         read_node(reader)?;
-        Self::decode_inner_from_reader(reader, &mut context)
+        let result = Self::decode_inner_from_reader(reader, &mut context);
+        reader.guard(result)
     }
 }
 

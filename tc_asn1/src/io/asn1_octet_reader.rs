@@ -65,6 +65,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1OctetReader<R, A> {
             ));
         };
         let reader = self.reader.borrow_mut();
+        reader.usable()?;
         if reader.header().is_empty() {
             return Err(misuse("init only after read gives Begin or Primitive"));
         }
@@ -74,7 +75,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1OctetReader<R, A> {
         } else if read.split_first() == Some((&(first & !0x20), rest)) {
             false
         } else {
-            return Err(Asn1Error::UnexpectedTag.into());
+            return reader.guard(Err(Asn1Error::UnexpectedTag.into()));
         };
         self.started = true;
         self.in_octets = !constructed;
@@ -104,7 +105,16 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Read for Asn1OctetReader<R, A> {
         if buf.is_empty() {
             return Ok(0);
         }
+        let result = self.read_segments(buf);
+        self.reader.borrow_mut().guard(result)
+    }
+}
+
+impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1OctetReader<R, A> {
+    // The next octets, from the segment the reader is in or the next one
+    fn read_segments(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let reader = self.reader.borrow_mut();
+        reader.usable()?;
         loop {
             if self.in_octets {
                 let read = reader.value(buf)?;
@@ -228,6 +238,19 @@ mod tests {
         octets.init().unwrap();
         let error = octets.read(&mut [0u8; 8]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn after_a_refused_segment_the_octets_and_the_reader_underneath_fail() {
+        let encoding = [0x24, 0x80, 0x02, 0x01, 0x05, 0x00, 0x00];
+        let mut reader = started(&encoding);
+        let mut octets = Asn1OctetReader::with_reader(&mut reader);
+        octets.init().unwrap();
+        assert!(octets.read(&mut [0u8; 8]).is_err());
+        let error = octets.read(&mut [0u8; 8]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert_eq!(octets.finish().err().unwrap().kind(), io::ErrorKind::Other);
+        assert_eq!(reader.read().unwrap_err().kind(), io::ErrorKind::Other);
     }
 
     #[test]
