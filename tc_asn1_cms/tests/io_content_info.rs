@@ -1,43 +1,51 @@
-#![cfg(feature = "std")]
-
 use std::io::{self, Read, Write};
 
-use tc_asn1::io::{Asn1Reader, Asn1Writer};
-use tc_asn1::{Asn1Oid, DecodingOptions, EncodingOptions};
+use tc_asn1::extensions::Asn1ReaderDecode;
+use tc_asn1::{
+    Asn1Oid, Asn1Reader, Asn1Writer, DecodingContext, DecodingOptions, EncodingOptions, Kind,
+};
 use tc_asn1_cms::content::ContentType;
-use tc_asn1_cms::io::{Asn1PeekReader, ContentInfoReader, ContentInfoWriter};
+use tc_asn1_cms::io::{ContentInfoReader, ContentInfoWriter};
 
 fn data() -> Asn1Oid {
     ContentType::DATA.oid()
 }
 
+fn context() -> DecodingContext {
+    DecodingContext::new(DecodingOptions::default())
+}
+
+fn started(encoding: &[u8]) -> io::Result<Asn1Reader<&[u8]>> {
+    let mut reader = Asn1Reader::new(encoding, DecodingOptions::default());
+    reader.read()?;
+    Ok(reader)
+}
+
 fn write(content: Option<&[u8]>) -> io::Result<Vec<u8>> {
-    let mut asn1 = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-    let mut info = ContentInfoWriter::new(&mut asn1);
-    info.begin()?;
+    let rules = EncodingOptions::BER;
+    let mut info = ContentInfoWriter::new(Asn1Writer::new(Vec::new()), &rules);
+    info.init()?;
     info.write_content_type(&data())?;
     if let Some(content) = content {
-        info.content_octet()?.write_all(content)?;
-        info.content_octet()?.end()?;
+        info.content_data()?.write_all(content)?;
     }
-    info.end()?;
-    asn1.finish()
+    Ok(info.finish()?.into_inner())
 }
 
 fn read(encoding: &[u8]) -> io::Result<(Asn1Oid, Option<Vec<u8>>)> {
-    let mut asn1 = Asn1PeekReader::new(Asn1Reader::new(encoding, DecodingOptions::default()));
-    let mut info = ContentInfoReader::new(&mut asn1);
-    info.begin()?;
-    let content_type = info.content_type()?;
-    let content = if info.has_content()? {
-        let mut read = Vec::new();
-        info.content_octet()?.read_to_end(&mut read)?;
-        info.content_octet()?.end()?;
-        Some(read)
-    } else {
-        None
+    let mut context = context();
+    let mut info = ContentInfoReader::new(started(encoding)?, &context);
+    info.init()?;
+    let content_type = info.read_content_type(&mut context)?;
+    let content = match info.content_data()? {
+        Some(octets) => {
+            let mut read = Vec::new();
+            octets.read_to_end(&mut read)?;
+            Some(read)
+        }
+        None => None,
     };
-    info.end()?;
+    info.finish()?;
     Ok((content_type, content))
 }
 
@@ -59,78 +67,71 @@ fn a_content_info_without_content_reads_back_as_detached() {
 }
 
 #[test]
-fn ending_is_refused_until_the_content_is_taken() {
+fn finish_skips_the_content_left_unread_and_stops_at_the_end_of_the_value() {
     let mut encoding = write(Some(b"skipped")).unwrap();
     encoding.extend_from_slice(&[0x05, 0x00]);
-    let mut asn1 = Asn1PeekReader::new(Asn1Reader::new(&encoding[..], DecodingOptions::default()));
-    let mut info = ContentInfoReader::new(&mut asn1);
-    info.begin().unwrap();
-    assert_eq!(info.end().unwrap_err().kind(), io::ErrorKind::InvalidInput);
-    info.content_type().unwrap();
-    assert!(info.has_content().unwrap());
-    assert_eq!(info.end().unwrap_err().kind(), io::ErrorKind::InvalidInput);
-    info.content().unwrap();
-    info.end().unwrap();
-    use tc_asn1::io::Asn1Read;
-    assert_eq!(asn1.read_header().unwrap().unwrap().as_bytes(), [0x05]);
+    let mut context = context();
+    let mut reader = started(&encoding).unwrap();
+    let mut info = ContentInfoReader::new(&mut reader, &context);
+    info.init().unwrap();
+    info.read_content_type(&mut context).unwrap();
+    info.finish().unwrap();
+    assert_eq!(reader.read().unwrap(), Some(Kind::Primitive));
+    assert_eq!(reader.tag(), [0x05]);
 }
 
 #[test]
 fn fields_out_of_order_are_refused() {
     let encoding = write(Some(b"x")).unwrap();
-    let mut asn1 = Asn1PeekReader::new(Asn1Reader::new(&encoding[..], DecodingOptions::default()));
-    let mut info = ContentInfoReader::new(&mut asn1);
+    let mut context = context();
+    let mut info = ContentInfoReader::new(started(&encoding).unwrap(), &context);
     assert_eq!(
-        info.content_type().unwrap_err().kind(),
+        info.read_content_type(&mut context).unwrap_err().kind(),
         io::ErrorKind::InvalidInput
     );
-    info.begin().unwrap();
+    info.init().unwrap();
     assert_eq!(
-        info.content_octet().err().unwrap().kind(),
+        info.content_data().err().unwrap().kind(),
         io::ErrorKind::InvalidInput
     );
 
-    let mut asn1 = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-    let mut writer = ContentInfoWriter::new(&mut asn1);
-    writer.begin().unwrap();
+    let rules = EncodingOptions::BER;
+    let mut writer = ContentInfoWriter::new(Asn1Writer::new(Vec::new()), &rules);
+    writer.init().unwrap();
     assert_eq!(
-        writer.end().unwrap_err().kind(),
+        writer.content_data().err().unwrap().kind(),
         io::ErrorKind::InvalidInput
     );
     assert_eq!(
-        writer.content().err().unwrap().kind(),
+        writer.finish().err().unwrap().kind(),
         io::ErrorKind::InvalidInput
     );
 }
 
 #[test]
-fn a_reader_refuses_every_call_after_a_read_fails() -> io::Result<()> {
+fn a_truncated_content_info_is_unexpected_eof() -> io::Result<()> {
     let encoding = write(Some(b"hello"))?;
-    let truncated = &encoding[..6];
-    let mut asn1 = Asn1PeekReader::new(Asn1Reader::new(truncated, DecodingOptions::default()));
-    let mut info = ContentInfoReader::new(&mut asn1);
-    info.begin()?;
-    assert!(info.content_type().is_err());
-    let error = info.has_content().unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Other);
-    let error = info.end().unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::Other);
+    for end in [6, encoding.len() - 4] {
+        assert_eq!(
+            read(&encoding[..end]).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof,
+            "end {end}"
+        );
+    }
     Ok(())
 }
 
 #[test]
 fn a_call_out_of_order_leaves_the_reader_usable() -> io::Result<()> {
     let encoding = write(Some(b"hello"))?;
-    let mut asn1 = Asn1PeekReader::new(Asn1Reader::new(&encoding[..], DecodingOptions::default()));
-    let mut info = ContentInfoReader::new(&mut asn1);
-    info.begin()?;
-    let error = info.has_content().unwrap_err();
+    let mut context = context();
+    let mut info = ContentInfoReader::new(started(&encoding)?, &context);
+    info.init()?;
+    let error = info.content_data().err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    assert_eq!(info.content_type()?, data());
-    assert!(info.has_content()?);
+    assert_eq!(info.read_content_type(&mut context)?, data());
     let mut content = Vec::new();
-    info.content_octet()?.read_to_end(&mut content)?;
-    info.content_octet()?.end()?;
+    info.content_data()?.unwrap().read_to_end(&mut content)?;
     assert_eq!(content, b"hello");
-    info.end()
+    info.finish().map(drop)
 }

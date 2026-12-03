@@ -1,20 +1,17 @@
-#![cfg(feature = "std")]
-
 use std::error::Error;
 use std::fmt::Debug;
 use std::io::{self, Read, Write};
 
-use tc_asn1::io::{Asn1Reader, Asn1Writer};
 use tc_asn1::{
-    Asn1Any, Asn1Ia5String, Asn1Object, Asn1OctetString, Asn1Oid, Decode, DecodingOptions, Encode,
-    EncodingOptions,
+    Asn1Any, Asn1Ia5String, Asn1Object, Asn1OctetString, Asn1Oid, Asn1Reader, Asn1SetOf,
+    Asn1Writer, Decode, DecodingContext, DecodingOptions, Encode, EncodingOptions,
 };
 use tc_asn1_cms::content::{
     AuthEnvelopedData, AuthenticatedData, CompressedData, ContentInfo, ContentType, DigestedData,
     EncryptedContentInfo, EncryptedData, EnvelopedData, OriginatorInfo,
 };
 use tc_asn1_cms::io::{
-    Asn1PeekReader, ContentInfoReader, ContentInfoWriter, EncapsulatedContentInfoReader,
+    ContentInfoReader, ContentInfoWriter, EncapsulatedContentInfoReader,
     EncapsulatedContentInfoWriter, EncryptedContentInfoReader, EncryptedContentInfoWriter,
 };
 use tc_asn1_cms::recipient::{KeyTransRecipientInfo, RecipientInfo};
@@ -25,11 +22,11 @@ use tc_asn1_cms::tsd::{
 use tc_asn1_x500::{Attribute, AttributeValue};
 use tc_asn1_x509::alg::AlgorithmIdentifier;
 
-type Cursor<'a> = Asn1PeekReader<Asn1Reader<&'a [u8]>>;
-type Out = Asn1Writer<Vec<u8>>;
+type In<'a> = ContentInfoReader<&'a [u8], Asn1Reader<&'a [u8]>>;
+type Out<'r> = ContentInfoWriter<'r, Vec<u8>, Asn1Writer<Vec<u8>>>;
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-// 測試資料
+// Test data
 
 fn alg(dotted: &str) -> AlgorithmIdentifier {
     AlgorithmIdentifier::new(dotted.parse().unwrap())
@@ -66,96 +63,100 @@ fn evidence() -> Evidence {
     TimeStampTokenEvidence::new(vec![token]).unwrap().into()
 }
 
-// 共用的子結構讀寫
-
-fn write_encap(
-    encap: &mut EncapsulatedContentInfoWriter<'_, Out>,
-    info: &ContentInfo,
-) -> io::Result<()> {
-    encap.begin()?;
-    encap.write_content_type(info.content_type())?;
-    if let Some(content) = info.content() {
-        let octets = encap.content_octet()?;
-        octets.write_all(content.as_ref().value())?;
-        octets.end()?;
-    }
-    encap.end()
+fn present<T>(value: Option<T>) -> io::Result<T> {
+    value.ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
 }
 
-fn read_encap(
-    encap: &mut EncapsulatedContentInfoReader<'_, Cursor<'_>>,
+fn set<T: Clone>(members: &[T]) -> Asn1SetOf<T> {
+    Asn1SetOf::new(members.to_vec())
+}
+
+fn members<T: Clone>(set: Option<Asn1SetOf<T>>) -> Option<Vec<T>> {
+    set.map(|set| set.members().to_vec())
+}
+
+// The child structures shared by several types
+
+fn write_encap(
+    encap: &mut EncapsulatedContentInfoWriter<'_, Vec<u8>, Asn1Writer<Vec<u8>>>,
+    info: &ContentInfo,
+) -> io::Result<()> {
+    encap.write_content_type(info.content_type())?;
+    if let Some(content) = info.content() {
+        encap.content()?.write_all(content.as_ref().value())?;
+    }
+    Ok(())
+}
+
+fn read_encap<'a>(
+    encap: &mut EncapsulatedContentInfoReader<&'a [u8], Asn1Reader<&'a [u8]>>,
+    context: &mut DecodingContext,
 ) -> io::Result<ContentInfo> {
-    encap.begin()?;
-    let mut info = ContentInfo::new(encap.content_type()?);
-    if encap.has_content()? {
+    let mut info = ContentInfo::new(encap.read_content_type(context)?);
+    if let Some(octets) = encap.content()? {
         let mut content = Vec::new();
-        encap.content_octet()?.read_to_end(&mut content)?;
-        encap.content_octet()?.end()?;
+        octets.read_to_end(&mut content)?;
         info = info.with_content(Asn1Any::primitive(&[0x04], &content));
     }
-    encap.end()?;
     Ok(info)
 }
 
 fn write_encrypted(
-    encrypted: &mut EncryptedContentInfoWriter<'_, Out>,
+    encrypted: &mut EncryptedContentInfoWriter<'_, Vec<u8>, Asn1Writer<Vec<u8>>>,
     info: &EncryptedContentInfo,
 ) -> io::Result<()> {
-    encrypted.begin()?;
     encrypted.write_content_type(info.content_type())?;
     encrypted.write_content_encryption_algorithm(info.content_encryption_algorithm())?;
     if let Some(content) = info.encrypted_content() {
-        let octets = encrypted.content_octet()?;
-        octets.write_all(content.as_bytes())?;
-        octets.end()?;
+        encrypted
+            .encrypted_content()?
+            .write_all(content.as_bytes())?;
     }
-    encrypted.end()
+    Ok(())
 }
 
-fn read_encrypted(
-    encrypted: &mut EncryptedContentInfoReader<'_, Cursor<'_>>,
+fn read_encrypted<'a>(
+    encrypted: &mut EncryptedContentInfoReader<&'a [u8], Asn1Reader<&'a [u8]>>,
+    context: &mut DecodingContext,
 ) -> io::Result<EncryptedContentInfo> {
-    encrypted.begin()?;
-    let content_type = encrypted.read_content_type()?;
-    let mut info =
-        EncryptedContentInfo::new(content_type, encrypted.read_content_encryption_algorithm()?);
-    if encrypted.has_content()? {
+    let content_type = encrypted.read_content_type(context)?;
+    let algorithm = encrypted.read_content_encryption_algorithm(context)?;
+    let mut info = EncryptedContentInfo::new(content_type, algorithm);
+    if let Some(octets) = encrypted.encrypted_content()? {
         let mut content = Vec::new();
-        encrypted.content_octet()?.read_to_end(&mut content)?;
-        encrypted.content_octet()?.end()?;
+        octets.read_to_end(&mut content)?;
         info = info.with_encrypted_content(Asn1OctetString::new(&content));
     }
-    encrypted.end()?;
     Ok(info)
 }
 
-// 外層 ContentInfo 與比對
+// The outer ContentInfo, and the comparison
 
 fn stream_write<V>(
     content_type: &Asn1Oid,
     value: &V,
-    write: fn(&mut ContentInfoWriter<'_, Out>, &V) -> io::Result<()>,
+    write: fn(&mut Out<'_>, &V) -> io::Result<()>,
 ) -> io::Result<Vec<u8>> {
-    let mut cursor = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-    let mut info = ContentInfoWriter::new(&mut cursor);
-    info.begin()?;
+    let rules = EncodingOptions::BER;
+    let mut info = ContentInfoWriter::new(Asn1Writer::new(Vec::new()), &rules);
+    info.init()?;
     info.write_content_type(content_type)?;
     write(&mut info, value)?;
-    info.end()?;
-    cursor.finish()
+    Ok(info.finish()?.into_inner())
 }
 
 fn stream_read<V>(
     encoding: &[u8],
-    read: fn(&mut ContentInfoReader<'_, Cursor<'_>>) -> io::Result<V>,
+    read: fn(&mut In<'_>, &mut DecodingContext) -> io::Result<V>,
 ) -> io::Result<(Asn1Oid, V)> {
-    let mut cursor = Asn1PeekReader::new(Asn1Reader::new(encoding, DecodingOptions::default()));
-    let mut info = ContentInfoReader::new(&mut cursor);
-    info.begin()?;
-    let content_type = info.content_type()?;
-    assert!(info.has_content()?);
-    let value = read(&mut info)?;
-    info.end()?;
+    let mut context = DecodingContext::new(DecodingOptions::default());
+    let mut reader = Asn1Reader::new(encoding, DecodingOptions::default());
+    reader.read()?;
+    let mut info = ContentInfoReader::new(reader, &context);
+    info.init()?;
+    let content_type = info.read_content_type(&mut context)?;
+    let value = read(&mut info, &mut context)?;
+    info.finish()?;
     Ok((content_type, value))
 }
 
@@ -167,13 +168,15 @@ fn wrap<V: Encode>(content_type: &Asn1Oid, value: &V, rules: &EncodingOptions) -
         .encode_to_vec(rules)?)
 }
 
-// 三種編碼串流讀回都要相同：串流寫出的、DER、串流寫出後整份解碼再編回 BER 的。
-// 整份解碼的 eContent 是原樣的 Asn1Any（分段或不分段），所以不直接比
+// Three encodings must read back the same through the stream: the one the stream
+// wrote, DER, and the streamed one decoded whole and encoded again as BER. The
+// eContent decoded whole is the Asn1Any as it was, segmented or not, so it is
+// not compared directly
 fn assert_round_trip<V: Decode + Encode + PartialEq + Debug>(
     content_type: Asn1Oid,
     value: &V,
-    write: fn(&mut ContentInfoWriter<'_, Out>, &V) -> io::Result<()>,
-    read: fn(&mut ContentInfoReader<'_, Cursor<'_>>) -> io::Result<V>,
+    write: fn(&mut Out<'_>, &V) -> io::Result<()>,
+    read: fn(&mut In<'_>, &mut DecodingContext) -> io::Result<V>,
 ) -> Result<()> {
     let options = DecodingOptions::default();
     let streamed = stream_write(&content_type, value, write)?;
@@ -193,39 +196,31 @@ fn assert_round_trip<V: Decode + Encode + PartialEq + Debug>(
 
 // EnvelopedData
 
-fn write_enveloped(info: &mut ContentInfoWriter<'_, Out>, value: &EnvelopedData) -> io::Result<()> {
+fn write_enveloped(info: &mut Out<'_>, value: &EnvelopedData) -> io::Result<()> {
     let enveloped = info.content_enveloped_data()?;
-    enveloped.begin()?;
     enveloped.write_version(&value.version())?;
     if let Some(originator) = value.originator_info() {
         enveloped.write_originator_info(originator)?;
     }
-    for recipient in value.recipient_infos() {
-        enveloped.write_recipient_info(recipient)?;
-    }
+    enveloped.write_recipient_infos(&set(value.recipient_infos()))?;
     write_encrypted(
         enveloped.encrypted_content_info()?,
         value.encrypted_content_info(),
     )?;
     if let Some(attrs) = value.unprotected_attrs() {
-        enveloped.write_unprotected_attrs(attrs)?;
+        enveloped.write_unprotected_attrs(&set(attrs))?;
     }
-    enveloped.end()
+    Ok(())
 }
 
-fn read_enveloped(info: &mut ContentInfoReader<'_, Cursor<'_>>) -> io::Result<EnvelopedData> {
-    let enveloped = info.content_enveloped_data()?;
-    enveloped.begin()?;
-    enveloped.read_version()?;
-    let originator = enveloped.read_originator_info()?;
-    let mut recipients = Vec::new();
-    while let Some(recipient) = enveloped.next_recipient_info()? {
-        recipients.push(recipient);
-    }
-    let encrypted = read_encrypted(enveloped.encrypted_content_info()?)?;
-    let attrs = enveloped.read_unprotected_attrs()?;
-    enveloped.end()?;
-    let mut value = EnvelopedData::new(recipients, encrypted);
+fn read_enveloped(info: &mut In<'_>, context: &mut DecodingContext) -> io::Result<EnvelopedData> {
+    let enveloped = present(info.content_enveloped_data()?)?;
+    enveloped.read_version(context)?;
+    let originator = enveloped.read_originator_info(context)?;
+    let recipients = enveloped.read_recipient_infos(context)?;
+    let encrypted = read_encrypted(enveloped.encrypted_content_info()?, context)?;
+    let attrs = members(enveloped.read_unprotected_attrs(context)?);
+    let mut value = EnvelopedData::new(recipients.members().to_vec(), encrypted);
     if let Some(originator) = originator {
         value = value.with_originator_info(originator);
     }
@@ -263,13 +258,12 @@ fn enveloped_data_without_optional_fields_round_trips_through_the_stream() -> Re
 }
 
 #[test]
-fn enveloped_data_without_recipients_is_refused_by_the_writer() -> Result<()> {
-    let mut cursor = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-    let mut info = ContentInfoWriter::new(&mut cursor);
-    info.begin()?;
+fn enveloped_data_refuses_the_encrypted_content_before_the_recipients() -> Result<()> {
+    let rules = EncodingOptions::BER;
+    let mut info = ContentInfoWriter::new(Asn1Writer::new(Vec::new()), &rules);
+    info.init()?;
     info.write_content_type(&ContentType::ENVELOPED_DATA.oid())?;
     let enveloped = info.content_enveloped_data()?;
-    enveloped.begin()?;
     enveloped.write_version(&0.into())?;
     let error = enveloped.encrypted_content_info().err().unwrap();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
@@ -278,50 +272,40 @@ fn enveloped_data_without_recipients_is_refused_by_the_writer() -> Result<()> {
 
 // AuthEnvelopedData
 
-fn write_auth_enveloped(
-    info: &mut ContentInfoWriter<'_, Out>,
-    value: &AuthEnvelopedData,
-) -> io::Result<()> {
+fn write_auth_enveloped(info: &mut Out<'_>, value: &AuthEnvelopedData) -> io::Result<()> {
     let enveloped = info.content_auth_enveloped_data()?;
-    enveloped.begin()?;
     enveloped.write_version(&value.version())?;
     if let Some(originator) = value.originator_info() {
         enveloped.write_originator_info(originator)?;
     }
-    for recipient in value.recipient_infos() {
-        enveloped.write_recipient_info(recipient)?;
-    }
+    enveloped.write_recipient_infos(&set(value.recipient_infos()))?;
     write_encrypted(
         enveloped.auth_encrypted_content_info()?,
         value.auth_encrypted_content_info(),
     )?;
     if let Some(attrs) = value.auth_attrs() {
-        enveloped.write_auth_attrs(attrs)?;
+        enveloped.write_auth_attrs(&set(attrs))?;
     }
     enveloped.write_mac(value.mac())?;
     if let Some(attrs) = value.unauth_attrs() {
-        enveloped.write_unauth_attrs(attrs)?;
+        enveloped.write_unauth_attrs(&set(attrs))?;
     }
-    enveloped.end()
+    Ok(())
 }
 
 fn read_auth_enveloped(
-    info: &mut ContentInfoReader<'_, Cursor<'_>>,
+    info: &mut In<'_>,
+    context: &mut DecodingContext,
 ) -> io::Result<AuthEnvelopedData> {
-    let enveloped = info.content_auth_enveloped_data()?;
-    enveloped.begin()?;
-    enveloped.read_version()?;
-    let originator = enveloped.read_originator_info()?;
-    let mut recipients = Vec::new();
-    while let Some(recipient) = enveloped.next_recipient_info()? {
-        recipients.push(recipient);
-    }
-    let encrypted = read_encrypted(enveloped.auth_encrypted_content_info()?)?;
-    let auth_attrs = enveloped.read_auth_attrs()?;
-    let mac = enveloped.read_mac()?;
-    let unauth_attrs = enveloped.read_unauth_attrs()?;
-    enveloped.end()?;
-    let mut value = AuthEnvelopedData::new(recipients, encrypted, mac);
+    let enveloped = present(info.content_auth_enveloped_data()?)?;
+    enveloped.read_version(context)?;
+    let originator = enveloped.read_originator_info(context)?;
+    let recipients = enveloped.read_recipient_infos(context)?;
+    let encrypted = read_encrypted(enveloped.auth_encrypted_content_info()?, context)?;
+    let auth_attrs = members(enveloped.read_auth_attrs(context)?);
+    let mac = enveloped.read_mac(context)?;
+    let unauth_attrs = members(enveloped.read_unauth_attrs(context)?);
+    let mut value = AuthEnvelopedData::new(recipients.members().to_vec(), encrypted, mac);
     if let Some(originator) = originator {
         value = value.with_originator_info(originator);
     }
@@ -369,19 +353,13 @@ fn auth_enveloped_data_without_optional_fields_round_trips_through_the_stream() 
 
 // AuthenticatedData
 
-fn write_authenticated(
-    info: &mut ContentInfoWriter<'_, Out>,
-    value: &AuthenticatedData,
-) -> io::Result<()> {
+fn write_authenticated(info: &mut Out<'_>, value: &AuthenticatedData) -> io::Result<()> {
     let authenticated = info.content_authenticated_data()?;
-    authenticated.begin()?;
     authenticated.write_version(&value.version())?;
     if let Some(originator) = value.originator_info() {
         authenticated.write_originator_info(originator)?;
     }
-    for recipient in value.recipient_infos() {
-        authenticated.write_recipient_info(recipient)?;
-    }
+    authenticated.write_recipient_infos(&set(value.recipient_infos()))?;
     authenticated.write_mac_algorithm(value.mac_algorithm())?;
     if let Some(algorithm) = value.digest_algorithm() {
         authenticated.write_digest_algorithm(algorithm)?;
@@ -391,34 +369,31 @@ fn write_authenticated(
         value.encap_content_info(),
     )?;
     if let Some(attrs) = value.auth_attrs() {
-        authenticated.write_auth_attrs(attrs)?;
+        authenticated.write_auth_attrs(&set(attrs))?;
     }
     authenticated.write_mac(value.mac())?;
     if let Some(attrs) = value.unauth_attrs() {
-        authenticated.write_unauth_attrs(attrs)?;
+        authenticated.write_unauth_attrs(&set(attrs))?;
     }
-    authenticated.end()
+    Ok(())
 }
 
 fn read_authenticated(
-    info: &mut ContentInfoReader<'_, Cursor<'_>>,
+    info: &mut In<'_>,
+    context: &mut DecodingContext,
 ) -> io::Result<AuthenticatedData> {
-    let authenticated = info.content_authenticated_data()?;
-    authenticated.begin()?;
-    authenticated.read_version()?;
-    let originator = authenticated.read_originator_info()?;
-    let mut recipients = Vec::new();
-    while let Some(recipient) = authenticated.next_recipient_info()? {
-        recipients.push(recipient);
-    }
-    let mac_algorithm = authenticated.read_mac_algorithm()?;
-    let digest_algorithm = authenticated.read_digest_algorithm()?;
-    let encap = read_encap(authenticated.encap_content_info()?)?;
-    let auth_attrs = authenticated.read_auth_attrs()?;
-    let mac = authenticated.read_mac()?;
-    let unauth_attrs = authenticated.read_unauth_attrs()?;
-    authenticated.end()?;
-    let mut value = AuthenticatedData::new(recipients, mac_algorithm, encap, mac);
+    let authenticated = present(info.content_authenticated_data()?)?;
+    authenticated.read_version(context)?;
+    let originator = authenticated.read_originator_info(context)?;
+    let recipients = authenticated.read_recipient_infos(context)?;
+    let mac_algorithm = authenticated.read_mac_algorithm(context)?;
+    let digest_algorithm = authenticated.read_digest_algorithm(context)?;
+    let encap = read_encap(authenticated.encap_content_info()?, context)?;
+    let auth_attrs = members(authenticated.read_auth_attrs(context)?);
+    let mac = authenticated.read_mac(context)?;
+    let unauth_attrs = members(authenticated.read_unauth_attrs(context)?);
+    let mut value =
+        AuthenticatedData::new(recipients.members().to_vec(), mac_algorithm, encap, mac);
     if let Some(originator) = originator {
         value = value.with_originator_info(originator);
     }
@@ -472,25 +447,18 @@ fn authenticated_data_without_optional_fields_round_trips_through_the_stream() -
 
 // CompressedData
 
-fn write_compressed(
-    info: &mut ContentInfoWriter<'_, Out>,
-    value: &CompressedData,
-) -> io::Result<()> {
+fn write_compressed(info: &mut Out<'_>, value: &CompressedData) -> io::Result<()> {
     let compressed = info.content_compressed_data()?;
-    compressed.begin()?;
     compressed.write_version(&value.version())?;
     compressed.write_compression_algorithm(value.compression_algorithm())?;
-    write_encap(compressed.encap_content_info()?, value.encap_content_info())?;
-    compressed.end()
+    write_encap(compressed.encap_content_info()?, value.encap_content_info())
 }
 
-fn read_compressed(info: &mut ContentInfoReader<'_, Cursor<'_>>) -> io::Result<CompressedData> {
-    let compressed = info.content_compressed_data()?;
-    compressed.begin()?;
-    compressed.read_version()?;
-    let algorithm = compressed.read_compression_algorithm()?;
-    let encap = read_encap(compressed.encap_content_info()?)?;
-    compressed.end()?;
+fn read_compressed(info: &mut In<'_>, context: &mut DecodingContext) -> io::Result<CompressedData> {
+    let compressed = present(info.content_compressed_data()?)?;
+    compressed.read_version(context)?;
+    let algorithm = compressed.read_compression_algorithm(context)?;
+    let encap = read_encap(compressed.encap_content_info()?, context)?;
     Ok(CompressedData::new(algorithm, encap))
 }
 
@@ -507,24 +475,20 @@ fn compressed_data_round_trips_through_the_stream() -> Result<()> {
 
 // DigestedData
 
-fn write_digested(info: &mut ContentInfoWriter<'_, Out>, value: &DigestedData) -> io::Result<()> {
+fn write_digested(info: &mut Out<'_>, value: &DigestedData) -> io::Result<()> {
     let digested = info.content_digested_data()?;
-    digested.begin()?;
     digested.write_version(&value.version())?;
     digested.write_digest_algorithm(value.digest_algorithm())?;
     write_encap(digested.encap_content_info()?, value.encap_content_info())?;
-    digested.write_digest(value.digest())?;
-    digested.end()
+    digested.write_digest(value.digest())
 }
 
-fn read_digested(info: &mut ContentInfoReader<'_, Cursor<'_>>) -> io::Result<DigestedData> {
-    let digested = info.content_digested_data()?;
-    digested.begin()?;
-    digested.read_version()?;
-    let algorithm = digested.read_digest_algorithm()?;
-    let encap = read_encap(digested.encap_content_info()?)?;
-    let digest = digested.read_digest()?;
-    digested.end()?;
+fn read_digested(info: &mut In<'_>, context: &mut DecodingContext) -> io::Result<DigestedData> {
+    let digested = present(info.content_digested_data()?)?;
+    digested.read_version(context)?;
+    let algorithm = digested.read_digest_algorithm(context)?;
+    let encap = read_encap(digested.encap_content_info()?, context)?;
+    let digest = digested.read_digest(context)?;
     Ok(DigestedData::new(algorithm, encap, digest))
 }
 
@@ -545,30 +509,27 @@ fn digested_data_round_trips_through_the_stream() -> Result<()> {
 
 // EncryptedData
 
-fn write_encrypted_data(
-    info: &mut ContentInfoWriter<'_, Out>,
-    value: &EncryptedData,
-) -> io::Result<()> {
+fn write_encrypted_data(info: &mut Out<'_>, value: &EncryptedData) -> io::Result<()> {
     let encrypted = info.content_encrypted_data()?;
-    encrypted.begin()?;
     encrypted.write_version(&value.version())?;
     write_encrypted(
         encrypted.encrypted_content_info()?,
         value.encrypted_content_info(),
     )?;
     if let Some(attrs) = value.unprotected_attrs() {
-        encrypted.write_unprotected_attrs(attrs)?;
+        encrypted.write_unprotected_attrs(&set(attrs))?;
     }
-    encrypted.end()
+    Ok(())
 }
 
-fn read_encrypted_data(info: &mut ContentInfoReader<'_, Cursor<'_>>) -> io::Result<EncryptedData> {
-    let encrypted = info.content_encrypted_data()?;
-    encrypted.begin()?;
-    encrypted.read_version()?;
-    let content = read_encrypted(encrypted.encrypted_content_info()?)?;
-    let attrs = encrypted.read_unprotected_attrs()?;
-    encrypted.end()?;
+fn read_encrypted_data(
+    info: &mut In<'_>,
+    context: &mut DecodingContext,
+) -> io::Result<EncryptedData> {
+    let encrypted = present(info.content_encrypted_data()?)?;
+    encrypted.read_version(context)?;
+    let content = read_encrypted(encrypted.encrypted_content_info()?, context)?;
+    let attrs = members(encrypted.read_unprotected_attrs(context)?);
     let mut value = EncryptedData::new(content);
     if let Some(attrs) = attrs {
         value = value.with_unprotected_attrs(attrs);
@@ -600,12 +561,8 @@ fn encrypted_data_without_optional_fields_round_trips_through_the_stream() -> Re
 
 // TimeStampedData
 
-fn write_time_stamped(
-    info: &mut ContentInfoWriter<'_, Out>,
-    value: &TimeStampedData,
-) -> io::Result<()> {
-    let stamped = info.content_timestamped_data()?;
-    stamped.begin()?;
+fn write_time_stamped(info: &mut Out<'_>, value: &TimeStampedData) -> io::Result<()> {
+    let stamped = info.content_time_stamped_data()?;
     stamped.write_version(&value.version())?;
     if let Some(uri) = value.data_uri() {
         stamped.write_data_uri(uri)?;
@@ -614,30 +571,28 @@ fn write_time_stamped(
         stamped.write_meta_data(meta_data)?;
     }
     if let Some(content) = value.content() {
-        let octets = stamped.content_octet()?;
-        octets.write_all(content.as_bytes())?;
-        octets.end()?;
+        stamped.content()?.write_all(content.as_bytes())?;
     }
-    stamped.write_temporal_evidence(value.temporal_evidence())?;
-    stamped.end()
+    stamped.write_temporal_evidence(value.temporal_evidence())
 }
 
-fn read_time_stamped(info: &mut ContentInfoReader<'_, Cursor<'_>>) -> io::Result<TimeStampedData> {
-    let stamped = info.content_timestamped_data()?;
-    stamped.begin()?;
-    stamped.read_version()?;
-    let uri = stamped.read_data_uri()?;
-    let meta_data = stamped.read_meta_data()?;
-    let content = if stamped.has_content()? {
-        let mut content = Vec::new();
-        stamped.content_octet()?.read_to_end(&mut content)?;
-        stamped.content_octet()?.end()?;
-        Some(content)
-    } else {
-        None
+fn read_time_stamped(
+    info: &mut In<'_>,
+    context: &mut DecodingContext,
+) -> io::Result<TimeStampedData> {
+    let stamped = present(info.content_time_stamped_data()?)?;
+    stamped.read_version(context)?;
+    let uri = stamped.read_data_uri(context)?;
+    let meta_data = stamped.read_meta_data(context)?;
+    let content = match stamped.content()? {
+        Some(octets) => {
+            let mut content = Vec::new();
+            octets.read_to_end(&mut content)?;
+            Some(content)
+        }
+        None => None,
     };
-    let evidence = stamped.read_temporal_evidence()?;
-    stamped.end()?;
+    let evidence = stamped.read_temporal_evidence(context)?;
     let mut value = TimeStampedData::new(evidence);
     if let Some(uri) = uri {
         value = value.with_data_uri(uri);
@@ -684,18 +639,16 @@ fn assert_misuse<V: Debug>(result: io::Result<V>) {
 fn enveloped_data_refuses_a_field_before_the_optional_one_ahead_of_it_is_read() -> Result<()> {
     let value = EnvelopedData::new(vec![recipient(2)], encrypted(Some(b"secret")));
     let streamed = stream_write(&ContentType::ENVELOPED_DATA.oid(), &value, write_enveloped)?;
-    let (_, read_back) = stream_read(&streamed, |info| {
-        let enveloped = info.content_enveloped_data()?;
-        enveloped.begin()?;
-        enveloped.read_version()?;
-        assert_misuse(enveloped.next_recipient_info());
-        assert_eq!(enveloped.read_originator_info()?, None);
-        assert_eq!(enveloped.next_recipient_info()?, Some(recipient(2)));
+    let (_, read_back) = stream_read(&streamed, |info, context| {
+        let enveloped = present(info.content_enveloped_data()?)?;
+        enveloped.read_version(context)?;
+        assert_misuse(enveloped.read_recipient_infos(context));
+        assert_eq!(enveloped.read_originator_info(context)?, None);
         assert_misuse(enveloped.encrypted_content_info().map(|_| ()));
-        assert_eq!(enveloped.next_recipient_info()?, None);
-        let encrypted = read_encrypted(enveloped.encrypted_content_info()?)?;
-        enveloped.read_unprotected_attrs()?;
-        enveloped.end()?;
+        let recipients = enveloped.read_recipient_infos(context)?;
+        assert_eq!(recipients.members(), [recipient(2)]);
+        let encrypted = read_encrypted(enveloped.encrypted_content_info()?, context)?;
+        enveloped.read_unprotected_attrs(context)?;
         Ok(encrypted)
     })?;
     assert_eq!(&read_back, value.encrypted_content_info());
@@ -715,43 +668,34 @@ fn authenticated_data_refuses_the_mac_before_the_fields_ahead_of_it() -> Result<
         &value,
         write_authenticated,
     )?;
-    let mut cursor =
-        Asn1PeekReader::new(Asn1Reader::new(&streamed[..], DecodingOptions::default()));
-    let mut info = ContentInfoReader::new(&mut cursor);
-    info.begin()?;
-    info.content_type()?;
-    assert!(info.has_content()?);
-    let authenticated = info.content_authenticated_data()?;
-    authenticated.begin()?;
-    authenticated.read_version()?;
-    assert_misuse(authenticated.read_mac());
-    assert_misuse(authenticated.end());
-    assert_eq!(authenticated.read_originator_info()?, None);
+    let mut context = DecodingContext::new(DecodingOptions::default());
+    let mut reader = Asn1Reader::new(&streamed[..], DecodingOptions::default());
+    reader.read()?;
+    let mut info = ContentInfoReader::new(&mut reader, &context);
+    info.init()?;
+    info.read_content_type(&mut context)?;
+    let authenticated = present(info.content_authenticated_data()?)?;
+    authenticated.read_version(&mut context)?;
+    assert_misuse(authenticated.read_mac(&mut context));
+    assert_eq!(authenticated.read_originator_info(&mut context)?, None);
+    assert_misuse(info.finish().map(drop));
     Ok(())
 }
 
 #[test]
-fn time_stamped_data_refuses_the_evidence_while_the_content_is_unread() -> Result<()> {
+fn time_stamped_data_skips_the_content_left_unread_before_the_evidence() -> Result<()> {
     let value = TimeStampedData::new(evidence()).with_content(Asn1OctetString::new(b"hello"));
     let streamed = stream_write(
         &ContentType::TIMESTAMPED_DATA.oid(),
         &value,
         write_time_stamped,
     )?;
-    let (_, read_back) = stream_read(&streamed, |info| {
-        let stamped = info.content_timestamped_data()?;
-        stamped.begin()?;
-        stamped.read_version()?;
-        stamped.read_data_uri()?;
-        stamped.read_meta_data()?;
-        assert!(stamped.has_content()?);
-        assert_misuse(stamped.read_temporal_evidence());
-        let mut content = Vec::new();
-        stamped.content_octet()?.read_to_end(&mut content)?;
-        stamped.content_octet()?.end()?;
-        let evidence = stamped.read_temporal_evidence()?;
-        stamped.end()?;
-        Ok(evidence)
+    let (_, read_back) = stream_read(&streamed, |info, context| {
+        let stamped = present(info.content_time_stamped_data()?)?;
+        stamped.read_version(context)?;
+        stamped.read_data_uri(context)?;
+        stamped.read_meta_data(context)?;
+        stamped.read_temporal_evidence(context)
     })?;
     assert_eq!(read_back, evidence());
     Ok(())
@@ -763,31 +707,23 @@ fn every_writer_lends_the_same_child_again_so_content_can_be_written_call_by_cal
     let algorithm = alg("2.16.840.1.101.3.4.2.1");
     let digest = Asn1OctetString::new(&[0xd1; 32]);
 
-    let mut cursor = Asn1Writer::new(Vec::new(), EncodingOptions::BER);
-    let mut info = ContentInfoWriter::new(&mut cursor);
-    info.begin()?;
+    let rules = EncodingOptions::BER;
+    let mut info = ContentInfoWriter::new(Asn1Writer::new(Vec::new()), &rules);
+    info.init()?;
     info.write_content_type(&ContentType::DIGESTED_DATA.oid())?;
     let digested = info.content_digested_data()?;
-    digested.begin()?;
     digested.write_version(&0.into())?;
     digested.write_digest_algorithm(&algorithm)?;
     let encap = digested.encap_content_info()?;
-    encap.begin()?;
     encap.write_content_type(&ContentType::DATA.oid())?;
     for chunk in chunks {
         info.content_digested_data()?
             .encap_content_info()?
-            .content_octet()?
+            .content()?
             .write_all(chunk)?;
     }
-    let encap = info.content_digested_data()?.encap_content_info()?;
-    encap.content_octet()?.end()?;
-    encap.end()?;
-    let digested = info.content_digested_data()?;
-    digested.write_digest(&digest)?;
-    digested.end()?;
-    info.end()?;
-    let encoding = cursor.finish()?;
+    info.content_digested_data()?.write_digest(&digest)?;
+    let encoding = info.finish()?.into_inner();
 
     let (_, read) = stream_read(&encoding, read_digested)?;
     assert_eq!(
