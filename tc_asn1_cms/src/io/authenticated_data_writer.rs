@@ -43,6 +43,27 @@ const CHILD_NOT_DONE: &str =
 /// it. The lengths are indefinite: BER or CER, not DER. For DER, encode an
 /// [`AuthenticatedData`](crate::content::AuthenticatedData) instead.
 ///
+/// ```text
+/// AuthenticatedData ::= SEQUENCE {                  -- init
+///     version CMSVersion,                           -- write_version
+///     originatorInfo [0] IMPLICIT OriginatorInfo OPTIONAL,
+///                                                   -- write_originator_info, or left out
+///     recipientInfos RecipientInfos,                -- write_recipient_infos
+///     macAlgorithm MessageAuthenticationCodeAlgorithm,
+///                                                   -- write_mac_algorithm
+///     digestAlgorithm [1] DigestAlgorithmIdentifier OPTIONAL,
+///                                                   -- write_digest_algorithm, or left out
+///     encapContentInfo EncapsulatedContentInfo,     -- encap_content_info
+///     authAttrs [2] IMPLICIT AuthAttributes OPTIONAL,
+///                                                   -- write_auth_attrs, or left out
+///     mac MessageAuthenticationCode,                -- write_mac
+///     unauthAttrs [3] IMPLICIT UnauthAttributes OPTIONAL }
+///                                                   -- write_unauth_attrs, or left out
+///                                                   -- finish
+/// RecipientInfos ::= SET SIZE (1..MAX) OF RecipientInfo
+/// MessageAuthenticationCode ::= OCTET STRING
+/// ```
+///
 /// # Examples
 ///
 /// ```

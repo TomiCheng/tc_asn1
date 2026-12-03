@@ -32,6 +32,16 @@ const CHILD_NOT_DONE: &str =
 /// indefinite: BER or CER, not DER. For DER, encode an
 /// [`EncryptedData`](crate::content::EncryptedData) instead.
 ///
+/// ```text
+/// EncryptedData ::= SEQUENCE {                      -- init
+///     version CMSVersion,                           -- write_version
+///     encryptedContentInfo EncryptedContentInfo,    -- encrypted_content_info
+///     unprotectedAttrs [1] IMPLICIT UnprotectedAttributes OPTIONAL }
+///                                                   -- write_unprotected_attrs, or left out
+///                                                   -- finish
+/// UnprotectedAttributes ::= SET SIZE (1..MAX) OF Attribute
+/// ```
+///
 /// # Examples
 ///
 /// ```

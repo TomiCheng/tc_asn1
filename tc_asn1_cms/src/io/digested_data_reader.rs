@@ -34,6 +34,16 @@ enum Source<R: Read, A: BorrowMut<Asn1Reader<R>>> {
 /// `encapContentInfo` is a child reader, so content of any size is read as a
 /// stream and can be digested as it comes; DER, CER and BER are all read.
 ///
+/// ```text
+/// DigestedData ::= SEQUENCE {                       -- init
+///     version CMSVersion,                           -- read_version
+///     digestAlgorithm DigestAlgorithmIdentifier,    -- read_digest_algorithm
+///     encapContentInfo EncapsulatedContentInfo,     -- encap_content_info
+///     digest Digest }                               -- read_digest
+///                                                   -- finish
+/// Digest ::= OCTET STRING
+/// ```
+///
 /// # Examples
 ///
 /// ```

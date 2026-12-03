@@ -39,6 +39,27 @@ enum Step {
 /// The `mac` comes after the content: the content is not authentic until it
 /// checks out, so it is not to be released before then.
 ///
+/// ```text
+/// AuthenticatedData ::= SEQUENCE {                  -- init
+///     version CMSVersion,                           -- read_version
+///     originatorInfo [0] IMPLICIT OriginatorInfo OPTIONAL,
+///                                                   -- read_originator_info
+///     recipientInfos RecipientInfos,                -- read_recipient_infos
+///     macAlgorithm MessageAuthenticationCodeAlgorithm,
+///                                                   -- read_mac_algorithm
+///     digestAlgorithm [1] DigestAlgorithmIdentifier OPTIONAL,
+///                                                   -- read_digest_algorithm
+///     encapContentInfo EncapsulatedContentInfo,     -- encap_content_info
+///     authAttrs [2] IMPLICIT AuthAttributes OPTIONAL,
+///                                                   -- read_auth_attrs
+///     mac MessageAuthenticationCode,                -- read_mac
+///     unauthAttrs [3] IMPLICIT UnauthAttributes OPTIONAL }
+///                                                   -- read_unauth_attrs
+///                                                   -- finish
+/// RecipientInfos ::= SET SIZE (1..MAX) OF RecipientInfo
+/// MessageAuthenticationCode ::= OCTET STRING
+/// ```
+///
 /// # Examples
 ///
 /// ```

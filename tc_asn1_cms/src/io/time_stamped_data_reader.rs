@@ -28,6 +28,16 @@ enum Step {
 /// read as it comes and can be hashed for the time stamps that follow it;
 /// DER, CER and BER are all read.
 ///
+/// ```text
+/// TimeStampedData ::= SEQUENCE {                    -- init
+///     version INTEGER { v1(1) },                    -- read_version
+///     dataUri IA5String OPTIONAL,                   -- read_data_uri
+///     metaData MetaData OPTIONAL,                   -- read_meta_data
+///     content OCTET STRING OPTIONAL,                -- content
+///     temporalEvidence Evidence }                   -- read_temporal_evidence
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

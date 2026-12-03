@@ -38,6 +38,16 @@ enum Sink<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> {
 /// are indefinite: BER or CER, not DER. For DER, encode a
 /// [`DigestedData`](crate::content::DigestedData) instead.
 ///
+/// ```text
+/// DigestedData ::= SEQUENCE {                       -- init
+///     version CMSVersion,                           -- write_version
+///     digestAlgorithm DigestAlgorithmIdentifier,    -- write_digest_algorithm
+///     encapContentInfo EncapsulatedContentInfo,     -- encap_content_info
+///     digest Digest }                               -- write_digest
+///                                                   -- finish
+/// Digest ::= OCTET STRING
+/// ```
+///
 /// # Examples
 ///
 /// ```

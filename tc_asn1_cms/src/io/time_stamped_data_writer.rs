@@ -30,6 +30,16 @@ enum Step {
 /// lengths are indefinite: BER or CER, not DER. For DER, encode a
 /// [`TimeStampedData`](crate::tsd::TimeStampedData) instead.
 ///
+/// ```text
+/// TimeStampedData ::= SEQUENCE {                    -- init
+///     version INTEGER { v1(1) },                    -- write_version
+///     dataUri IA5String OPTIONAL,                   -- write_data_uri, or left out
+///     metaData MetaData OPTIONAL,                   -- write_meta_data, or left out
+///     content OCTET STRING OPTIONAL,                -- content, or left out
+///     temporalEvidence Evidence }                   -- write_temporal_evidence
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

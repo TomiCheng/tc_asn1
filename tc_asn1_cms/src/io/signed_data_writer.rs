@@ -38,6 +38,21 @@ const CHILD_NOT_DONE: &str =
 /// that CER can sort them. The lengths are indefinite: BER or CER, not DER.
 /// For DER, encode a [`SignedData`](crate::content::SignedData) instead.
 ///
+/// ```text
+/// SignedData ::= SEQUENCE {                         -- init
+///     version CMSVersion,                           -- write_version
+///     digestAlgorithms DigestAlgorithmIdentifiers,  -- write_digest_algorithms
+///     encapContentInfo EncapsulatedContentInfo,     -- encap_content_info
+///     certificates [0] IMPLICIT CertificateSet OPTIONAL,
+///                                                   -- write_certificates, or left out
+///     crls [1] IMPLICIT RevocationInfoChoices OPTIONAL,
+///                                                   -- write_crls, or left out
+///     signerInfos SignerInfos }                     -- write_signer_infos
+///                                                   -- finish
+/// DigestAlgorithmIdentifiers ::= SET OF DigestAlgorithmIdentifier
+/// SignerInfos ::= SET OF SignerInfo
+/// ```
+///
 /// # Examples
 ///
 /// ```

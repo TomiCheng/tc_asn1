@@ -27,6 +27,15 @@ const CHILD_NOT_DONE: &str = "finish once encapContentInfo has written its conte
 /// lengths are indefinite: BER or CER, not DER. For DER, encode a
 /// [`CompressedData`](crate::content::CompressedData) instead.
 ///
+/// ```text
+/// CompressedData ::= SEQUENCE {                     -- init
+///     version CMSVersion,                           -- write_version
+///     compressionAlgorithm CompressionAlgorithmIdentifier,
+///                                                   -- write_compression_algorithm
+///     encapContentInfo EncapsulatedContentInfo }    -- encap_content_info
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

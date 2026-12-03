@@ -31,6 +31,21 @@ enum Step {
 /// algorithms `digestAlgorithms` names ahead of it; DER, CER and BER are all
 /// read. The SET OF fields are read whole: under DER their order is checked.
 ///
+/// ```text
+/// SignedData ::= SEQUENCE {                         -- init
+///     version CMSVersion,                           -- read_version
+///     digestAlgorithms DigestAlgorithmIdentifiers,  -- read_digest_algorithms
+///     encapContentInfo EncapsulatedContentInfo,     -- encap_content_info
+///     certificates [0] IMPLICIT CertificateSet OPTIONAL,
+///                                                   -- read_certificates
+///     crls [1] IMPLICIT RevocationInfoChoices OPTIONAL,
+///                                                   -- read_crls
+///     signerInfos SignerInfos }                     -- read_signer_infos
+///                                                   -- finish
+/// DigestAlgorithmIdentifiers ::= SET OF DigestAlgorithmIdentifier
+/// SignerInfos ::= SET OF SignerInfo
+/// ```
+///
 /// # Examples
 ///
 /// ```

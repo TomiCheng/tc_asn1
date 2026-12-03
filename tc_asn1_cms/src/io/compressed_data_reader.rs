@@ -26,6 +26,15 @@ const CHILD_NOT_DONE: &str = "finish once encapContentInfo has read its content 
 /// a child reader, so compressed content of any size is read as a stream and
 /// can be decompressed as it comes; DER, CER and BER are all read.
 ///
+/// ```text
+/// CompressedData ::= SEQUENCE {                     -- init
+///     version CMSVersion,                           -- read_version
+///     compressionAlgorithm CompressionAlgorithmIdentifier,
+///                                                   -- read_compression_algorithm
+///     encapContentInfo EncapsulatedContentInfo }    -- encap_content_info
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

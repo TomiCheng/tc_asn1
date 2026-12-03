@@ -30,6 +30,20 @@ enum Step {
 /// all read. `recipientInfos` is read whole, as a SET OF is: under DER its
 /// order is checked.
 ///
+/// ```text
+/// EnvelopedData ::= SEQUENCE {                      -- init
+///     version CMSVersion,                           -- read_version
+///     originatorInfo [0] IMPLICIT OriginatorInfo OPTIONAL,
+///                                                   -- read_originator_info
+///     recipientInfos RecipientInfos,                -- read_recipient_infos
+///     encryptedContentInfo EncryptedContentInfo,    -- encrypted_content_info
+///     unprotectedAttrs [1] IMPLICIT UnprotectedAttributes OPTIONAL }
+///                                                   -- read_unprotected_attrs
+///                                                   -- finish
+/// RecipientInfos ::= SET SIZE (1..MAX) OF RecipientInfo
+/// UnprotectedAttributes ::= SET SIZE (1..MAX) OF Attribute
+/// ```
+///
 /// # Examples
 ///
 /// ```

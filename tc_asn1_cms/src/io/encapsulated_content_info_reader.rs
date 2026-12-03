@@ -40,6 +40,13 @@ enum Source<R: Read, A: BorrowMut<Asn1Reader<R>>> {
 /// `eContent` is [`content`](Self::content). The content is read as a stream,
 /// whatever its size; DER, CER and BER are all read.
 ///
+/// ```text
+/// EncapsulatedContentInfo ::= SEQUENCE {            -- init
+///     eContentType ContentType,                     -- read_content_type
+///     eContent [0] EXPLICIT OCTET STRING OPTIONAL } -- content
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

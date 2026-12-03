@@ -25,6 +25,16 @@ enum Step {
 /// encrypted content of any size is read as a stream; DER, CER and BER are
 /// all read.
 ///
+/// ```text
+/// EncryptedData ::= SEQUENCE {                      -- init
+///     version CMSVersion,                           -- read_version
+///     encryptedContentInfo EncryptedContentInfo,    -- encrypted_content_info
+///     unprotectedAttrs [1] IMPLICIT UnprotectedAttributes OPTIONAL }
+///                                                   -- read_unprotected_attrs
+///                                                   -- finish
+/// UnprotectedAttributes ::= SET SIZE (1..MAX) OF Attribute
+/// ```
+///
 /// # Examples
 ///
 /// ```

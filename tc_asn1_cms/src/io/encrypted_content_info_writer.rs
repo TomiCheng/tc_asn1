@@ -36,6 +36,17 @@ enum Sink<W: Write, A: BorrowMut<Asn1Writer<W>>> {
 /// are indefinite: BER or CER, not DER. For DER, encode an
 /// [`EncryptedContentInfo`](crate::content::EncryptedContentInfo) instead.
 ///
+/// ```text
+/// EncryptedContentInfo ::= SEQUENCE {               -- init
+///     contentType ContentType,                      -- write_content_type
+///     contentEncryptionAlgorithm ContentEncryptionAlgorithmIdentifier,
+///                                                   -- write_content_encryption_algorithm
+///     encryptedContent [0] IMPLICIT EncryptedContent OPTIONAL }
+///                                                   -- encrypted_content, or left out
+///                                                   -- finish
+/// EncryptedContent ::= OCTET STRING
+/// ```
+///
 /// # Examples
 ///
 /// ```

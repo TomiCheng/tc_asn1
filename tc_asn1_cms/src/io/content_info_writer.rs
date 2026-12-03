@@ -42,6 +42,15 @@ enum Step {
 /// indefinite: BER or CER, not DER. For DER, encode a
 /// [`ContentInfo`](crate::content::ContentInfo) instead.
 ///
+/// ```text
+/// ContentInfo ::= SEQUENCE {                        -- init
+///     contentType ContentType,                      -- write_content_type
+///     content [0] EXPLICIT ANY DEFINED BY contentType OPTIONAL }
+///                                                   -- content_ of the type, or write_content,
+///                                                   -- or left out
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

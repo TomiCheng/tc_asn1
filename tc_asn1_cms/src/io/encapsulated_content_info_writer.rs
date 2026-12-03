@@ -37,6 +37,13 @@ enum Sink<W: Write, A: BorrowMut<Asn1Writer<W>>> {
 /// `eContent` is [`content`](Self::content). The content is written as it
 /// comes, so the lengths are indefinite: BER or CER, not DER.
 ///
+/// ```text
+/// EncapsulatedContentInfo ::= SEQUENCE {            -- init
+///     eContentType ContentType,                     -- write_content_type
+///     eContent [0] EXPLICIT OCTET STRING OPTIONAL } -- content, or left out
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

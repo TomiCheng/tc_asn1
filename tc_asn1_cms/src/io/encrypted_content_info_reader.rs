@@ -38,6 +38,17 @@ enum Source<R: Read, A: BorrowMut<Asn1Reader<R>>> {
 /// The encrypted content is read as a stream, whatever its size; DER, CER
 /// and BER are all read.
 ///
+/// ```text
+/// EncryptedContentInfo ::= SEQUENCE {               -- init
+///     contentType ContentType,                      -- read_content_type
+///     contentEncryptionAlgorithm ContentEncryptionAlgorithmIdentifier,
+///                                                   -- read_content_encryption_algorithm
+///     encryptedContent [0] IMPLICIT EncryptedContent OPTIONAL }
+///                                                   -- encrypted_content
+///                                                   -- finish
+/// EncryptedContent ::= OCTET STRING
+/// ```
+///
 /// # Examples
 ///
 /// ```

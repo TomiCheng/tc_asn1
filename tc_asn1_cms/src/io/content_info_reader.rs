@@ -45,6 +45,14 @@ enum Step {
 /// [`read_content`](Self::read_content) for any type. DER, CER and BER are
 /// all read.
 ///
+/// ```text
+/// ContentInfo ::= SEQUENCE {                        -- init
+///     contentType ContentType,                      -- read_content_type
+///     content [0] EXPLICIT ANY DEFINED BY contentType OPTIONAL }
+///                                                   -- content_ of the type, or read_content
+///                                                   -- finish
+/// ```
+///
 /// # Examples
 ///
 /// ```

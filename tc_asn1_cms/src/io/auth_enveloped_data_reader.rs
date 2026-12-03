@@ -35,6 +35,24 @@ enum Step {
 /// The `mac` comes after the content: decrypted content is not authentic
 /// until the tag checks out, so it is not to be released before then.
 ///
+/// ```text
+/// AuthEnvelopedData ::= SEQUENCE {                  -- init
+///     version CMSVersion,                           -- read_version
+///     originatorInfo [0] IMPLICIT OriginatorInfo OPTIONAL,
+///                                                   -- read_originator_info
+///     recipientInfos RecipientInfos,                -- read_recipient_infos
+///     authEncryptedContentInfo EncryptedContentInfo,
+///                                                   -- auth_encrypted_content_info
+///     authAttrs [1] IMPLICIT AuthAttributes OPTIONAL,
+///                                                   -- read_auth_attrs
+///     mac MessageAuthenticationCode,                -- read_mac
+///     unauthAttrs [2] IMPLICIT UnauthAttributes OPTIONAL }
+///                                                   -- read_unauth_attrs
+///                                                   -- finish
+/// RecipientInfos ::= SET SIZE (1..MAX) OF RecipientInfo
+/// MessageAuthenticationCode ::= OCTET STRING
+/// ```
+///
 /// # Examples
 ///
 /// ```

@@ -37,6 +37,20 @@ const CHILD_NOT_DONE: &str =
 /// indefinite: BER or CER, not DER. For DER, encode an
 /// [`EnvelopedData`](crate::content::EnvelopedData) instead.
 ///
+/// ```text
+/// EnvelopedData ::= SEQUENCE {                      -- init
+///     version CMSVersion,                           -- write_version
+///     originatorInfo [0] IMPLICIT OriginatorInfo OPTIONAL,
+///                                                   -- write_originator_info, or left out
+///     recipientInfos RecipientInfos,                -- write_recipient_infos
+///     encryptedContentInfo EncryptedContentInfo,    -- encrypted_content_info
+///     unprotectedAttrs [1] IMPLICIT UnprotectedAttributes OPTIONAL }
+///                                                   -- write_unprotected_attrs, or left out
+///                                                   -- finish
+/// RecipientInfos ::= SET SIZE (1..MAX) OF RecipientInfo
+/// UnprotectedAttributes ::= SET SIZE (1..MAX) OF Attribute
+/// ```
+///
 /// # Examples
 ///
 /// ```
