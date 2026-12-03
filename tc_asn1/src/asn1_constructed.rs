@@ -1,7 +1,8 @@
 use std::io::{self, Read, Write};
 
 use crate::asn1_error::Asn1Error;
-use crate::decoding::{check_der_header, tag_len};
+use crate::decoding::check_der_header;
+use crate::extensions::Asn1ReaderDecode;
 use crate::traits::encode_tagged::{
     constructed_tag, default_encode_tagged_to_writer, default_encoded_len_tagged,
 };
@@ -60,7 +61,7 @@ impl<T: DecodeInner> DecodeInner for Asn1Constructed<T> {
         if context.is_der() {
             check_der_header(reader)?;
         }
-        let tag = reader.header()[..tag_len(reader.header())].to_vec();
+        let tag = reader.tag().to_vec();
         // The children are read as for SEQUENCE OF
         let items = Asn1SequenceOf::<T>::decode_content_from_reader(reader, context)?;
         Ok(Self {

@@ -3,7 +3,6 @@ use std::io::{self, Read};
 use std::marker::PhantomData;
 
 use crate::asn1_error::Asn1Error;
-use crate::decoding::tag_len;
 use crate::extensions::Asn1ReaderDecode;
 use crate::{Asn1Reader, DecodeContent, DecodeInner, DecodingContext, Kind, Tagged, tag};
 
@@ -69,14 +68,14 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
             ));
         }
         let current = reader.borrow_mut();
-        let header = current.header();
-        if header.is_empty() {
+        let found = current.tag();
+        if found.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "new only after read gives Begin",
             ));
         }
-        if &header[..tag_len(header)] != tag {
+        if found != tag {
             return Err(Asn1Error::UnexpectedTag.into());
         }
         if context.is_der() && !current.is_der_length() {
@@ -249,8 +248,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         if !self.advance()? {
             return Ok(None);
         }
-        let header = self.reader.borrow().header();
-        Ok(Some(&header[..tag_len(header)]))
+        Ok(Some(self.reader.borrow().tag()))
     }
 
     /// Reads the end of the SEQUENCE and gives back the reader, past this
@@ -282,8 +280,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         if !self.advance()? {
             return Ok(false);
         }
-        let header = self.reader.borrow().header();
-        Ok(&header[..tag_len(header)] == tag)
+        Ok(self.reader.borrow().tag() == tag)
     }
 
     // The reader at the next element, which the caller then decodes

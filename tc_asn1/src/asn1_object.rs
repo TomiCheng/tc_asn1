@@ -1,7 +1,8 @@
 use std::io::{self, Read, Write};
 
 use crate::asn1_any::append_value;
-use crate::decoding::{check_der_header, tag_len};
+use crate::decoding::check_der_header;
+use crate::extensions::Asn1ReaderDecode;
 use crate::{
     Asn1Any, Asn1BitString, Asn1BmpString, Asn1Boolean, Asn1Constructed, Asn1Date, Asn1DateTime,
     Asn1Duration, Asn1Enumerated, Asn1GeneralizedTime, Asn1Ia5String, Asn1Integer, Asn1Null,
@@ -173,8 +174,7 @@ impl Asn1Object {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        let header = reader.header();
-        let tag = header[..tag_len(header)].to_vec();
+        let tag = reader.tag().to_vec();
         Ok(match tag.as_slice() {
             t if t == tag::BOOLEAN => {
                 Self::Boolean(Asn1Boolean::decode_inner_from_reader(reader, context)?)
@@ -261,9 +261,8 @@ impl DecodeInner for Asn1Object {
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
         let kind = reader.kind();
-        let header = reader.header();
         let constructed_tag = match kind {
-            Some(Kind::Begin) => Some(header[..tag_len(header)].to_vec()),
+            Some(Kind::Begin) => Some(reader.tag().to_vec()),
             _ => None,
         };
         Ok(match (kind, constructed_tag.as_deref()) {
