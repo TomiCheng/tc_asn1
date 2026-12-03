@@ -1,8 +1,7 @@
 use std::io::{self, Read};
 
-use super::encode_tagged::length_octets;
 use crate::asn1_error::Asn1Error;
-use crate::{Asn1Length, Asn1Reader, DecodingContext};
+use crate::{Asn1Reader, DecodingContext};
 
 /// Reads one complete TLV under the type's own tag, inside a decoding
 /// already in progress.
@@ -48,21 +47,7 @@ pub(crate) fn expect_tag<R: Read>(
     if !header.starts_with(tag) {
         return Err(Asn1Error::UnexpectedTag.into());
     }
-    if context.is_der() {
-        check_der_length(reader, tag.len())?;
-    }
-    Ok(())
-}
-
-// Under DER a length is always definite and in the shortest form (X.690 §10.1)
-pub(crate) fn check_der_length<R: Read>(reader: &Asn1Reader<R>, tag_len: usize) -> io::Result<()> {
-    let shortest = match reader.length() {
-        Some(Asn1Length::Definite(len)) => {
-            (reader.header().len() - tag_len) as u64 == length_octets(len)
-        }
-        _ => false,
-    };
-    if !shortest {
+    if context.is_der() && !reader.is_der_length() {
         return Err(Asn1Error::NotDer.into());
     }
     Ok(())

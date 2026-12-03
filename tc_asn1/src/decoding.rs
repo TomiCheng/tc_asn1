@@ -2,7 +2,6 @@ use std::io::{self, Read};
 
 use crate::Asn1Reader;
 use crate::asn1_error::Asn1Error;
-use crate::traits::decode_inner::check_der_length;
 
 pub(crate) fn tag_len(header: &[u8]) -> usize {
     if header[0] & 0x1F != 0x1F {
@@ -23,7 +22,10 @@ pub(crate) fn check_der_header<R: Read>(reader: &Asn1Reader<R>) -> io::Result<()
         return Err(Asn1Error::NotDer.into());
     }
     check_der_tag(tag)?;
-    check_der_length(reader, tag_len)
+    if !reader.is_der_length() {
+        return Err(Asn1Error::NotDer.into());
+    }
+    Ok(())
 }
 
 // Under DER a known universal tag only takes its prescribed primitive or constructed form

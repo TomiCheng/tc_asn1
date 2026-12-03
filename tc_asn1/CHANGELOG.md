@@ -22,7 +22,8 @@ around them.
     `Kind::Primitive` or `Kind::End`, then `header`, `kind`, `class`,
     `length`, `value` and `skip` act on that node, and `into_inner` gives
     the input back. It holds every `DecodingOptions` limit as the input
-    arrives.
+    arrives. `is_der_length` tells whether the length was written as DER
+    requires, which `length` alone cannot show.
   - The writer writes the TLV structure the caller describes: `begin` and
     `primitive` with identifier octets and an `Asn1Length`, `value`, `end`
     and `flush`. It takes no `EncodingOptions`; the rules belong to the

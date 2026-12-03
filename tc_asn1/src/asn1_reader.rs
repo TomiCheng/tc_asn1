@@ -1,5 +1,7 @@
 use std::io::{self, Read};
 
+use crate::decoding::tag_len;
+use crate::traits::encode_tagged::length_octets;
 use crate::{Asn1Class, Asn1Length, DecodingOptions, Kind};
 
 const MAX_TAG_LEN: usize = 6;
@@ -145,6 +147,21 @@ impl<R: Read> Asn1Reader<R> {
     /// indefinite; `None` where [`header`](Self::header) is empty. Constant time.
     pub fn length(&self) -> Option<Asn1Length> {
         self.length
+    }
+
+    /// Whether the length of the node the last [`read`](Self::read) gave is
+    /// written as DER requires (X.690 §10.1): definite and in the fewest
+    /// octets, so `05` and not `81 05`. [`length`](Self::length) gives the
+    /// same value for both forms; this tells them apart. `false` for an
+    /// indefinite length and where [`header`](Self::header) is empty.
+    /// Constant time.
+    pub fn is_der_length(&self) -> bool {
+        match self.length {
+            Some(Asn1Length::Definite(len)) => {
+                (self.header.len() - tag_len(&self.header)) as u64 == length_octets(len)
+            }
+            _ => false,
+        }
     }
 
     /// Reads contents of the primitive value the last [`read`](Self::read) gave
@@ -531,6 +548,29 @@ mod tests {
                 None
             ]
         );
+    }
+
+    #[test]
+    fn only_a_definite_length_in_the_fewest_octets_is_a_der_length() {
+        let cases: [(&[u8], bool); 7] = [
+            (&[0x04, 0x01, 0xAA], true),
+            (&[0x04, 0x81, 0x01, 0xAA], false),
+            (&[0x04, 0x82, 0x00, 0x01, 0xAA], false),
+            (&[0x30, 0x80, 0x00, 0x00], false),
+            (&[0x1F, 0x23, 0x01, 0x2F], true),
+            (&[0x1F, 0x23, 0x81, 0x01, 0x2F], false),
+            (&[&[0x04, 0x81, 0x80][..], &[0xAA; 0x80]].concat(), true),
+        ];
+        for (input, der) in cases {
+            let mut reader = Asn1Reader::new(input, DecodingOptions::default());
+            reader.read().unwrap();
+            assert_eq!(reader.is_der_length(), der, "{input:02X?}");
+        }
+        let mut reader = Asn1Reader::new(&[0x30, 0x00][..], DecodingOptions::default());
+        assert!(!reader.is_der_length());
+        reader.read().unwrap();
+        reader.read().unwrap();
+        assert!(!reader.is_der_length());
     }
 
     #[test]
