@@ -1,5 +1,14 @@
+mod digested_data_reader;
+mod digested_data_writer;
+mod encapsulated_content_info_reader;
+mod encapsulated_content_info_writer;
 mod encrypted_content_info_reader;
 mod encrypted_content_info_writer;
+mod support;
 
+pub use digested_data_reader::DigestedDataReader;
+pub use digested_data_writer::DigestedDataWriter;
+pub use encapsulated_content_info_reader::EncapsulatedContentInfoReader;
+pub use encapsulated_content_info_writer::EncapsulatedContentInfoWriter;
 pub use encrypted_content_info_reader::EncryptedContentInfoReader;
 pub use encrypted_content_info_writer::EncryptedContentInfoWriter;

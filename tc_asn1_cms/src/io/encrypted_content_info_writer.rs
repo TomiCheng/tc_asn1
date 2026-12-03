@@ -7,6 +7,8 @@ use tc_asn1::io::Asn1OctetWriter;
 use tc_asn1::{Asn1Length, Asn1Oid, Asn1Writer, Encode, EncodingOptions, EncodingType, tag};
 use tc_asn1_x509::alg::AlgorithmIdentifier;
 
+use super::support::{misuse, write_failed};
+
 // encryptedContent [0] IMPLICIT OCTET STRING, written segmented
 const CONTENT: &[u8] = &[0xA0];
 
@@ -150,13 +152,13 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> EncryptedContentInfoWriter<'r, W
         }
         match &mut self.sink {
             Sink::Content(octets) => Ok(octets),
-            _ => Err(failed()),
+            _ => Err(write_failed()),
         }
     }
 
     fn open_content(&mut self) -> io::Result<()> {
         let Sink::Writer(writer) = mem::replace(&mut self.sink, Sink::Gone) else {
-            return Err(failed());
+            return Err(write_failed());
         };
         // Segments of 1000 octets, which CER requires
         let mut octets = Asn1OctetWriter::with_tag(writer, CONTENT);
@@ -177,7 +179,7 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>> EncryptedContentInfoWriter<'r, W
         let mut writer = match self.sink {
             Sink::Writer(writer) => writer,
             Sink::Content(octets) => octets.finish()?,
-            Sink::Gone => return Err(failed()),
+            Sink::Gone => return Err(write_failed()),
         };
         writer.borrow_mut().end()?;
         Ok(writer)
@@ -190,16 +192,8 @@ fn writer_of<W: Write, A: BorrowMut<Asn1Writer<W>>>(
     match sink {
         Sink::Writer(writer) => Ok(writer.borrow_mut()),
         Sink::Content(_) => Err(misuse("the writer is lent to encryptedContent")),
-        Sink::Gone => Err(failed()),
+        Sink::Gone => Err(write_failed()),
     }
-}
-
-fn misuse(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-fn failed() -> io::Error {
-    io::Error::other("an earlier write failed")
 }
 
 #[cfg(test)]

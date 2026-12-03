@@ -5,8 +5,10 @@ use std::mem;
 
 use tc_asn1::extensions::Asn1ReaderDecode;
 use tc_asn1::io::Asn1OctetReader;
-use tc_asn1::{Asn1Error, Asn1Oid, Asn1Reader, DecodeInner, DecodingContext, Kind, tag};
+use tc_asn1::{Asn1Error, Asn1Oid, Asn1Reader, DecodingContext, Kind, tag};
 use tc_asn1_x509::alg::AlgorithmIdentifier;
+
+use super::support::{left_over, misuse, read_end, read_failed, read_field};
 
 // encryptedContent [0] IMPLICIT OCTET STRING, constructed form; [0x80] is its primitive form
 const CONTENT: &[u8] = &[0xA0];
@@ -181,10 +183,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
             Some(kind) => {
                 let found = reader.tag();
                 if found != [0x80] && found != CONTENT {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "elements left after the last field",
-                    ));
+                    return Err(left_over());
                 }
                 if self.der && (kind == Kind::Begin || !reader.is_der_length()) {
                     return Err(Asn1Error::NotDer.into());
@@ -193,7 +192,7 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
             None => return Err(io::ErrorKind::UnexpectedEof.into()),
         }
         let Source::Reader(reader) = mem::replace(&mut self.source, Source::Gone) else {
-            return Err(failed());
+            return Err(read_failed());
         };
         let mut octets = Asn1OctetReader::new(reader, CONTENT);
         octets.init()?;
@@ -219,19 +218,10 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<R, A> {
         let mut reader = match self.source {
             Source::Reader(reader) => reader,
             Source::Content(octets) => octets.finish()?,
-            Source::Gone => return Err(failed()),
+            Source::Gone => return Err(read_failed()),
         };
         if self.step == Step::Content {
-            match reader.borrow_mut().read()? {
-                Some(Kind::End) => {}
-                Some(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "elements left after the last field",
-                    ));
-                }
-                None => return Err(io::ErrorKind::UnexpectedEof.into()),
-            }
+            read_end(reader.borrow_mut())?;
         }
         Ok(reader)
     }
@@ -243,27 +233,8 @@ fn reader_of<R: Read, A: BorrowMut<Asn1Reader<R>>>(
     match source {
         Source::Reader(reader) => Ok(reader.borrow_mut()),
         Source::Content(_) => Err(misuse("the reader is lent to encryptedContent")),
-        Source::Gone => Err(failed()),
+        Source::Gone => Err(read_failed()),
     }
-}
-
-// The next element of the SEQUENCE, decoded as a T
-fn read_field<R: Read, T: DecodeInner>(
-    reader: &mut Asn1Reader<R>,
-    context: &mut DecodingContext,
-) -> io::Result<T> {
-    match reader.read()? {
-        Some(Kind::Begin | Kind::Primitive) => T::decode_inner_from_reader(reader, context),
-        _ => Err(io::ErrorKind::UnexpectedEof.into()),
-    }
-}
-
-fn misuse(message: &'static str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
-}
-
-fn failed() -> io::Error {
-    io::Error::other("an earlier read failed")
 }
 
 #[cfg(test)]
