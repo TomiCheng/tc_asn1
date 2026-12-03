@@ -88,6 +88,28 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
         })
     }
 
+    /// The fields of a constructed value whose identifier the caller has
+    /// already checked, such as in
+    /// [`decode_content_from_reader`](crate::DecodeContent::decode_content_from_reader)
+    /// under an IMPLICIT tag. A primitive node is `InvalidData`.
+    pub fn from_contents(mut reader: A) -> io::Result<Self> {
+        match reader.borrow_mut().kind() {
+            Some(Kind::Begin) => Ok(Self {
+                reader,
+                next: Next::Unread,
+                _read: PhantomData,
+            }),
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "primitive encoding of a constructed type",
+            )),
+            None => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "from_contents only after read gives Begin",
+            )),
+        }
+    }
+
     /// A required field: the next element as a `T`. A SEQUENCE that ends
     /// first is `UnexpectedEof`.
     pub fn field<T: DecodeInner>(&mut self, context: &mut DecodingContext) -> io::Result<T> {
@@ -217,6 +239,17 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1SequenceReader<R, A> {
     ) -> io::Result<T> {
         let value = self.field_implicit_opt(tag, context)?;
         or_default(value, default, context)
+    }
+
+    /// The identifier octets of the next element without taking it, `None`
+    /// at the end: for an OPTIONAL CHOICE, whose alternatives carry several
+    /// tags.
+    pub fn peek_tag(&mut self) -> io::Result<Option<&[u8]>> {
+        if !self.advance()? {
+            return Ok(None);
+        }
+        let header = self.reader.borrow().header();
+        Ok(Some(&header[..tag_len(header)]))
     }
 
     /// Reads the end of the SEQUENCE and gives back the reader, past this
@@ -532,6 +565,34 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(asn1_error(error), Asn1Error::NotDer);
+    }
+
+    #[test]
+    fn from_contents_takes_any_constructed_tag_and_refuses_a_primitive_node() {
+        let encoding = [0xA5, 0x03, 0x02, 0x01, 0x05];
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::from_contents(started(&encoding)).unwrap();
+        let number: Asn1Integer = fields.field(&mut context).unwrap();
+        assert_eq!(number, Asn1Integer::from(5));
+        fields.finish().unwrap();
+
+        let error = Asn1SequenceReader::from_contents(started(&[0x85, 0x00]))
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn peek_tag_shows_the_next_identifier_without_taking_the_element() {
+        let encoding = [0x30, 0x03, 0x02, 0x01, 0x05];
+        let mut context = der();
+        let mut fields = Asn1SequenceReader::with_reader(started(&encoding), &context).unwrap();
+        assert_eq!(fields.peek_tag().unwrap(), Some(&[0x02][..]));
+        assert_eq!(fields.peek_tag().unwrap(), Some(&[0x02][..]));
+        let number: Asn1Integer = fields.field(&mut context).unwrap();
+        assert_eq!(number, Asn1Integer::from(5));
+        assert_eq!(fields.peek_tag().unwrap(), None);
+        fields.finish().unwrap();
     }
 
     #[test]

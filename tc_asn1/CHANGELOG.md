@@ -73,7 +73,9 @@ around them.
   EXPLICIT and IMPLICIT fields have the same reads as `Children`
   (`field_opt`, `field_default`, `field_any_opt`, `field_explicit*`,
   `field_implicit*`); an optional field that finds another tag leaves the
-  element for the next field.
+  element for the next field. `from_contents` reads the fields under a tag
+  the caller has checked, as `decode_content_from_reader` needs, and
+  `peek_tag` shows the next identifier for an OPTIONAL CHOICE.
 - `Asn1Any::as_ref` gives the stored element as an `Asn1Ref`, and
   `From<&Asn1Ref>` keeps a borrowed element as an `Asn1Any`.
 
