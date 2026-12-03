@@ -23,9 +23,10 @@ The crate list and workspace-wide checks live in the root
 `tc_asn1` requires the standard library, since its reader and writer work over
 `std::io`; it has two optional features, off by default, `zeroize` and
 `chrono`, each adding one dependency (`tc_zeroize`, `chrono`), and without
-them the crate has no dependencies. `tc_asn1_x500` and `tc_asn1_x509` are
-`no_std` + `alloc` and, until they are ported to 0.3, depend on the `tc_asn1`
-0.2 release from crates.io rather than the workspace crate.
+them the crate has no dependencies. `tc_asn1_x500` 0.3 is ported to it and
+requires `std` as well. `tc_asn1_x509` is `no_std` + `alloc` and, until it is
+ported to 0.3, depends on the `tc_asn1` 0.2 and `tc_asn1_x500` 0.2 releases
+from crates.io rather than the workspace crates.
 `tc_asn1_x500` has no features and depends on `tc_asn1` alone; `tc_asn1_x509`
 depends on `tc_asn1` and `tc_asn1_x500`, and its optional `chrono` feature adds
 `chrono` and turns on `tc_asn1`'s — CI enforces each with `cargo tree` on the

@@ -17,12 +17,13 @@
 //! octets because its character set (T.61 with escape sequences) is not
 //! reliably decodable, and in practice such fields often hold Latin-1 anyway.
 
-use core::fmt;
+use std::fmt;
+use std::io::{self, Read, Write};
 
 use tc_asn1::{
-    Asn1Any, Asn1BmpString, Asn1Error, Asn1PrintableString, Asn1Ref, Asn1UniversalString,
-    Asn1Utf8String, Decode, DecodeInner, DecodingContext, Encode, EncodeContent, EncodeTagged,
-    EncodingOptions, tag,
+    Asn1Any, Asn1BmpString, Asn1Error, Asn1PrintableString, Asn1Reader, Asn1UniversalString,
+    Asn1Utf8String, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
+    EncodeTagged, EncodingOptions, tag,
 };
 
 use crate::string_prep::text_equivalent;
@@ -47,9 +48,9 @@ impl DirectoryString {
     /// PrintableString when every character is in its set, UTF8String
     /// otherwise, as RFC 5280 §4.1.2.4 prefers. An empty string violates the
     /// `SIZE (1..MAX)` constraint and is `MalformedValue`.
-    pub fn new(text: &str) -> Result<Self, Asn1Error> {
+    pub fn new(text: &str) -> io::Result<Self> {
         if text.is_empty() {
-            return Err(Asn1Error::MalformedValue);
+            return Err(Asn1Error::MalformedValue.into());
         }
         Ok(match Asn1PrintableString::new(text) {
             Ok(printable) => Self::PrintableString(printable),
@@ -112,40 +113,49 @@ impl DecodeInner for DirectoryString {
     /// though X.520 forbids it: some certificates carry one, and refusing it
     /// would make the whole certificate unreadable. [`new`](Self::new) still
     /// refuses one. Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        let tag = element.tag();
-        let (used, value) = if tag == Asn1PrintableString::TAG {
-            let (n, s) = Asn1PrintableString::decode_inner(buff, context)?;
-            (n, Self::PrintableString(s))
-        } else if tag == Asn1Utf8String::TAG {
-            let (n, s) = Asn1Utf8String::decode_inner(buff, context)?;
-            (n, Self::Utf8String(s))
-        } else if tag == tag::TELETEX_STRING {
-            (
-                element.total_len(),
-                Self::TeletexString(Asn1Any::from(&element)),
-            )
-        } else if tag == Asn1BmpString::TAG {
-            let (n, s) = Asn1BmpString::decode_inner(buff, context)?;
-            (n, Self::BmpString(s))
-        } else if tag == Asn1UniversalString::TAG {
-            let (n, s) = Asn1UniversalString::decode_inner(buff, context)?;
-            (n, Self::UniversalString(s))
+    ) -> io::Result<Self> {
+        let header = reader.header();
+        Ok(if header.starts_with(Asn1PrintableString::TAG) {
+            Self::PrintableString(Asn1PrintableString::decode_inner_from_reader(
+                reader, context,
+            )?)
+        } else if header.starts_with(Asn1Utf8String::TAG) {
+            Self::Utf8String(Asn1Utf8String::decode_inner_from_reader(reader, context)?)
+        } else if header.starts_with(tag::TELETEX_STRING) {
+            Self::TeletexString(Asn1Any::decode_inner_from_reader(reader, context)?)
+        } else if header.starts_with(Asn1BmpString::TAG) {
+            Self::BmpString(Asn1BmpString::decode_inner_from_reader(reader, context)?)
+        } else if header.starts_with(Asn1UniversalString::TAG) {
+            Self::UniversalString(Asn1UniversalString::decode_inner_from_reader(
+                reader, context,
+            )?)
         } else {
-            return Err(Asn1Error::UnexpectedTag);
-        };
-        Ok((used, value))
+            return Err(Asn1Error::UnexpectedTag.into());
+        })
     }
 }
 
 impl Decode for DirectoryString {}
 
 impl EncodeContent for DirectoryString {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        match self {
+            Self::PrintableString(s) => s.encode_content_to_writer(rules, out),
+            Self::Utf8String(s) => s.encode_content_to_writer(rules, out),
+            Self::TeletexString(s) => s.encode_content_to_writer(rules, out),
+            Self::BmpString(s) => s.encode_content_to_writer(rules, out),
+            Self::UniversalString(s) => s.encode_content_to_writer(rules, out),
+        }
+    }
+
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::PrintableString(s) => s.content_len(rules),
             Self::Utf8String(s) => s.content_len(rules),
@@ -154,23 +164,13 @@ impl EncodeContent for DirectoryString {
             Self::UniversalString(s) => s.content_len(rules),
         }
     }
-
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        match self {
-            Self::PrintableString(s) => s.encode_content(rules, out),
-            Self::Utf8String(s) => s.encode_content(rules, out),
-            Self::TeletexString(s) => s.encode_content(rules, out),
-            Self::BmpString(s) => s.encode_content(rules, out),
-            Self::UniversalString(s) => s.encode_content(rules, out),
-        }
-    }
 }
 
 impl EncodeTagged for DirectoryString {}
 
 /// Each alternative writes its own identifier.
 impl Encode for DirectoryString {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::PrintableString(s) => s.encoded_len(rules),
             Self::Utf8String(s) => s.encoded_len(rules),
@@ -180,21 +180,23 @@ impl Encode for DirectoryString {
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::PrintableString(s) => s.encode(rules, out),
-            Self::Utf8String(s) => s.encode(rules, out),
-            Self::TeletexString(s) => s.encode(rules, out),
-            Self::BmpString(s) => s.encode(rules, out),
-            Self::UniversalString(s) => s.encode(rules, out),
+            Self::PrintableString(s) => s.encode_to_writer(rules, out),
+            Self::Utf8String(s) => s.encode_to_writer(rules, out),
+            Self::TeletexString(s) => s.encode_to_writer(rules, out),
+            Self::BmpString(s) => s.encode_to_writer(rules, out),
+            Self::UniversalString(s) => s.encode_to_writer(rules, out),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-
     use tc_asn1::{Asn1Error, Decode, DecodingOptions, Encode, EncodingOptions};
 
     use super::DirectoryString;
@@ -219,7 +221,7 @@ mod tests {
             b"\x0c\x06\xe5\x8f\xb0\xe5\x8c\x97"
         );
         assert!(matches!(
-            DirectoryString::new(""),
+            crate::test_util::asn1(DirectoryString::new("")),
             Err(Asn1Error::MalformedValue)
         ));
     }
@@ -267,8 +269,9 @@ mod tests {
 
     #[test]
     fn other_string_types_are_rejected() {
+        // IA5String is not in the CHOICE
         assert!(matches!(
-            DirectoryString::decode(b"\x16\x02TW", &options()), // IA5String is not in the CHOICE
+            crate::test_util::asn1(DirectoryString::decode(b"\x16\x02TW", &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }
@@ -287,7 +290,7 @@ mod tests {
             assert_eq!(s.encode_to_vec(&der()).unwrap(), bytes);
         }
         assert!(matches!(
-            DirectoryString::new(""),
+            crate::test_util::asn1(DirectoryString::new("")),
             Err(Asn1Error::MalformedValue)
         ));
     }

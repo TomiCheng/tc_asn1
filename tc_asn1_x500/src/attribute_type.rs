@@ -26,7 +26,7 @@ use tc_asn1::{Asn1Oid, NamedOid};
 /// assert_eq!(AttributeType::from_oid(&"2.5.4.10".parse()?), Some(AttributeType::ORGANIZATION_NAME));
 /// assert_eq!(AttributeType::from_short_name("ou"), Some(AttributeType::ORGANIZATIONAL_UNIT_NAME));
 /// assert_eq!(AttributeType::from_short_name("nope"), None);
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 pub struct AttributeType;
 
@@ -238,8 +238,6 @@ impl AttributeType {
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-
     use super::AttributeType;
 
     #[test]

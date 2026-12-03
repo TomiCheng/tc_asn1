@@ -14,12 +14,15 @@
 //! OID is not consulted while decoding; profile checks such as countryName
 //! being exactly two PrintableString characters belong to a later layer.
 
+use std::io::{self, Read, Write};
+
 use tc_asn1::{
-    Asn1Error, Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Ref, Decode, DecodeInner, DecodingContext,
-    Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
+    Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeInner,
+    DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::DirectoryString;
+use crate::sequence;
 use crate::string_prep::text_equivalent;
 
 /// The value of an attribute, classified by its identifier.
@@ -70,46 +73,52 @@ impl From<Asn1Object> for AttributeValue {
 impl DecodeInner for AttributeValue {
     /// The identifier selects the alternative; every identifier is accepted.
     /// Variable time: branches only on the encoding structure.
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?;
-        let tag = element.tag();
-        if tag == tag::PRINTABLE_STRING
-            || tag == tag::UTF8_STRING
-            || tag == tag::TELETEX_STRING
-            || tag == tag::BMP_STRING
-            || tag == tag::UNIVERSAL_STRING
-        {
-            let (used, value) = DirectoryString::decode_inner(buff, context)?;
-            Ok((used, Self::DirectoryString(value)))
-        } else if tag == Asn1Ia5String::TAG {
-            let (used, value) = Asn1Ia5String::decode_inner(buff, context)?;
-            Ok((used, Self::Ia5String(value)))
-        } else {
-            let (used, value) = Asn1Object::decode_inner(buff, context)?;
-            Ok((used, Self::Other(value)))
-        }
+    ) -> io::Result<Self> {
+        let header = reader.header();
+        Ok(
+            if [
+                tag::PRINTABLE_STRING,
+                tag::UTF8_STRING,
+                tag::TELETEX_STRING,
+                tag::BMP_STRING,
+                tag::UNIVERSAL_STRING,
+            ]
+            .iter()
+            .any(|tag| header.starts_with(tag))
+            {
+                Self::DirectoryString(DirectoryString::decode_inner_from_reader(reader, context)?)
+            } else if header.starts_with(Asn1Ia5String::TAG) {
+                Self::Ia5String(Asn1Ia5String::decode_inner_from_reader(reader, context)?)
+            } else {
+                Self::Other(Asn1Object::decode_inner_from_reader(reader, context)?)
+            },
+        )
     }
 }
 
 impl Decode for AttributeValue {}
 
 impl EncodeContent for AttributeValue {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        match self {
+            Self::DirectoryString(s) => s.encode_content_to_writer(rules, out),
+            Self::Ia5String(s) => s.encode_content_to_writer(rules, out),
+            Self::Other(object) => object.encode_content_to_writer(rules, out),
+        }
+    }
+
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::DirectoryString(s) => s.content_len(rules),
             Self::Ia5String(s) => s.content_len(rules),
             Self::Other(object) => object.content_len(rules),
-        }
-    }
-
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        match self {
-            Self::DirectoryString(s) => s.encode_content(rules, out),
-            Self::Ia5String(s) => s.encode_content(rules, out),
-            Self::Other(object) => object.encode_content(rules, out),
         }
     }
 }
@@ -118,7 +127,7 @@ impl EncodeTagged for AttributeValue {}
 
 /// Each alternative writes its own identifier.
 impl Encode for AttributeValue {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         match self {
             Self::DirectoryString(s) => s.encoded_len(rules),
             Self::Ia5String(s) => s.encoded_len(rules),
@@ -126,11 +135,15 @@ impl Encode for AttributeValue {
         }
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
         match self {
-            Self::DirectoryString(s) => s.encode(rules, out),
-            Self::Ia5String(s) => s.encode(rules, out),
-            Self::Other(object) => object.encode(rules, out),
+            Self::DirectoryString(s) => s.encode_to_writer(rules, out),
+            Self::Ia5String(s) => s.encode_to_writer(rules, out),
+            Self::Other(object) => object.encode_to_writer(rules, out),
         }
     }
 }
@@ -154,7 +167,7 @@ impl Encode for AttributeValue {
 /// if let AttributeValue::DirectoryString(text) = decoded.value() {
 ///     println!("{} = {}", decoded.attribute_type(), text);   // 2.5.4.3 = Example
 /// }
-/// # Ok::<(), tc_asn1::Asn1Error>(())
+/// # Ok::<(), std::io::Error>(())
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct AttributeTypeAndValue {
@@ -189,22 +202,20 @@ impl AttributeTypeAndValue {
 }
 
 impl DecodeInner for AttributeTypeAndValue {
-    fn decode_inner(
-        buff: &[u8],
+    fn decode_inner_from_reader<R: Read>(
+        reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
-    ) -> Result<(usize, Self), Asn1Error> {
-        let element = Asn1Ref::parse(buff, context)?.assert_tag(tag::SEQUENCE)?;
-        let mut children = element.children(context)?;
-        let attribute_type: Asn1Oid = children.get()?;
-        let value: AttributeValue = children.get()?;
-        children.end()?;
-        Ok((
-            element.total_len(),
-            Self {
-                attribute_type,
-                value,
-            },
-        ))
+    ) -> io::Result<Self> {
+        sequence::begin(reader, Self::TAG, context)?;
+        sequence::next(reader)?;
+        let attribute_type = Asn1Oid::decode_inner_from_reader(reader, context)?;
+        sequence::next(reader)?;
+        let value = AttributeValue::decode_inner_from_reader(reader, context)?;
+        sequence::end(reader)?;
+        Ok(Self {
+            attribute_type,
+            value,
+        })
     }
 }
 
@@ -215,33 +226,41 @@ impl Tagged for AttributeTypeAndValue {
 }
 
 impl EncodeContent for AttributeTypeAndValue {
-    fn content_len(&self, rules: &EncodingOptions) -> usize {
-        self.attribute_type.encoded_len(rules) + self.value.encoded_len(rules)
+    fn encode_content_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.attribute_type.encode_to_writer(rules, out)?;
+        self.value.encode_to_writer(rules, out)
     }
 
-    fn encode_content(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        let mut at = self.attribute_type.encode(rules, out)?;
-        at += self.value.encode(rules, &mut out[at..])?;
-        Ok(at)
+    fn content_len(&self, rules: &EncodingOptions) -> u64 {
+        self.attribute_type
+            .encoded_len(rules)
+            .saturating_add(self.value.encoded_len(rules))
     }
 }
 
 impl EncodeTagged for AttributeTypeAndValue {}
 
 impl Encode for AttributeTypeAndValue {
-    fn encoded_len(&self, rules: &EncodingOptions) -> usize {
+    fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
         self.encoded_len_tagged(Self::TAG, rules)
     }
 
-    fn encode(&self, rules: &EncodingOptions, out: &mut [u8]) -> Result<usize, Asn1Error> {
-        self.encode_tagged(Self::TAG, rules, out)
+    fn encode_to_writer<W: Write>(
+        &self,
+        rules: &EncodingOptions,
+        out: &mut Asn1Writer<W>,
+    ) -> io::Result<()> {
+        self.encode_tagged_to_writer(Self::TAG, rules, out)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::string::ToString;
-    use alloc::vec::Vec;
+    use std::io::ErrorKind;
 
     use tc_asn1::{
         Asn1Error, Asn1Ia5String, Asn1Integer, Asn1Object, Decode, DecodingOptions, Encode,
@@ -367,28 +386,36 @@ mod tests {
     }
 
     #[test]
+    fn a_long_form_sequence_length_is_ber_but_not_der() {
+        let mut long_form = Vec::from(&b"\x30\x81"[..]);
+        long_form.extend_from_slice(&CN[1..]);
+        let (_, atv) = AttributeTypeAndValue::decode(&long_form, &options()).unwrap();
+        assert_eq!(atv.encode_to_vec(&der()).unwrap(), CN);
+        assert!(matches!(
+            crate::test_util::asn1(AttributeTypeAndValue::decode_der(&long_form, &options())),
+            Err(Asn1Error::NotDer)
+        ));
+    }
+
+    #[test]
     fn missing_extra_and_mistagged_fields_are_rejected() {
         let type_only = b"\x30\x05\x06\x03\x55\x04\x03";
-        assert!(matches!(
-            AttributeTypeAndValue::decode(type_only, &options()),
-            Err(Asn1Error::Truncated)
-        ));
+        let error = AttributeTypeAndValue::decode(type_only, &options()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::UnexpectedEof);
         let mut extra: Vec<u8> = CN.to_vec();
         extra.extend_from_slice(b"\x05\x00");
         extra[1] += 2;
-        assert!(matches!(
-            AttributeTypeAndValue::decode(&extra, &options()),
-            Err(Asn1Error::TrailingData)
-        ));
+        let error = AttributeTypeAndValue::decode(&extra, &options()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
         let mut as_set: Vec<u8> = CN.to_vec();
         as_set[0] = 0x31;
         assert!(matches!(
-            AttributeTypeAndValue::decode(&as_set, &options()),
+            crate::test_util::asn1(AttributeTypeAndValue::decode(&as_set, &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
         let value_first = b"\x30\x0e\x13\x07Example\x06\x03\x55\x04\x03";
         assert!(matches!(
-            AttributeTypeAndValue::decode(value_first, &options()),
+            crate::test_util::asn1(AttributeTypeAndValue::decode(value_first, &options())),
             Err(Asn1Error::UnexpectedTag)
         ));
     }
