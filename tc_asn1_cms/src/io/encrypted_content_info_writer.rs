@@ -136,7 +136,9 @@ impl<'r, W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>>
         let Sink::Writer(writer, buffer) = mem::replace(&mut self.sink, Sink::Gone) else {
             return Err(failed());
         };
-        self.sink = Sink::Content(Asn1OctetWriter::new(writer, CONTENT, buffer)?);
+        let mut octets = Asn1OctetWriter::new(writer, CONTENT, buffer);
+        octets.init()?;
+        self.sink = Sink::Content(octets);
         self.step = Step::Content;
         Ok(())
     }

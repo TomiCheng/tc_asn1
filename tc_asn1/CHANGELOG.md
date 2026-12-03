@@ -57,6 +57,10 @@ around them.
 - `Asn1OctetReader::new` and `with_reader` only take their arguments and
   return `Self`; the new `init` checks the tag and the node the reader is
   at, and reading or `finish` before it is `InvalidInput`.
+- `Asn1OctetWriter::new`, `with_writer` and `with_tag` only take their
+  arguments and return `Self`; the new `init` checks the tag and the buffer
+  and writes the header, and writing or `finish` before it is
+  `InvalidInput`.
 - `Children::peek` returns `io::Result<Option<Asn1Ref>>`. The OPTIONAL and
   DEFAULT reads report an element that fails to parse instead of leaving it
   for `end`.

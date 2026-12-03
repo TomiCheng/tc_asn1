@@ -273,7 +273,8 @@ use tc_asn1::{Asn1Length, Asn1Reader, Asn1Writer, DecodingOptions, Kind};
 
 let mut writer = Asn1Writer::new(Vec::new());
 writer.begin(&[0x30], Asn1Length::Indefinite)?;
-let mut octets = Asn1OctetWriter::with_writer(&mut writer)?;
+let mut octets = Asn1OctetWriter::with_writer(&mut writer);
+octets.init()?;
 octets.write_all(b"streamed contents")?;
 octets.finish()?;
 writer.end()?;
