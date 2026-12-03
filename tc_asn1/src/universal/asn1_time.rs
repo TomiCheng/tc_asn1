@@ -112,7 +112,7 @@ macro_rules! time_type {
             fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
                 let wire = std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
                 let decoded = Self::new(&Kind::$kind.notation(wire)?)?;
-                // DER 內容是 §11.9 的標準形式，也就是值所存的；其他形式重新編碼會不同
+                // The DER contents are the canonical form of §11.9, which is what the value stores; another form would encode differently
                 if context.is_der() && decoded.wire.as_bytes() != value {
                     return Err(Asn1Error::NotDer.into());
                 }

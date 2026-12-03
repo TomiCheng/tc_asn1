@@ -51,7 +51,7 @@ impl<T> Asn1SetOf<T> {
     }
 }
 
-// 內容的讀法與 SEQUENCE OF 相同，只差標籤
+// The contents are read as for SEQUENCE OF; only the tag differs
 impl<T: DecodeInner> DecodeContent for Asn1SetOf<T> {
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         Asn1SequenceOf::<T>::decode_content(value, context)
@@ -91,7 +91,7 @@ impl<T: Encode> EncodeContent for Asn1SetOf<T> {
             }
             return Ok(());
         }
-        // DER／CER 依編碼的位元組順序排序（X.690 §11.6）
+        // DER and CER sort by the encoded octets (X.690 §11.6)
         let mut encodings = self
             .members
             .iter()
@@ -257,8 +257,8 @@ mod tests {
     fn the_wrong_container_tag_or_member_type_is_refused() {
         for wire in [
             &[0x30, 0x03, 0x02, 0x01, 0x01][..], // SEQUENCE OF
-            &[0x11, 0x03, 0x02, 0x01, 0x01],     // 基本型
-            &[0x31, 0x03, 0x04, 0x01, 0x01],     // INTEGER 之間混進 OCTET STRING
+            &[0x11, 0x03, 0x02, 0x01, 0x01],     // primitive
+            &[0x31, 0x03, 0x04, 0x01, 0x01],     // an OCTET STRING among the INTEGERs
         ] {
             assert!(
                 matches!(

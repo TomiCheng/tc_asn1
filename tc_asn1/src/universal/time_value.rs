@@ -25,7 +25,7 @@ fn fraction(s: &str) -> Result<(&str, usize)> {
     }
 }
 
-// 日期形式：C、Y、YM、YMD、YD、YW、YWD；年份類別與精度也用來檢查區間兩端是否一致
+// Date forms: C, Y, YM, YMD, YD, YW, YWD; the year class and precision also check that both ends of an interval agree
 fn date(s: &str) -> Result<(u8, usize)> {
     require(s.is_ascii())?;
     let negative = s.starts_with('-');

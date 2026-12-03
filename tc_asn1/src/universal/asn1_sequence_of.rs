@@ -37,7 +37,7 @@ impl<T: DecodeInner> DecodeContent for Asn1SequenceOf<T> {
         let mut reader = Asn1Reader::new(value, context.options().clone());
         let mut elements = Vec::new();
         while reader.read()?.is_some() {
-            // 元素在這個 reader 的頂層，reader 不計數，這裡自己數
+            // The elements are at the top level of this reader, which does not count them, so count here
             if elements.len() == context.options().max_children() {
                 return Err(invalid("too many children"));
             }
@@ -237,8 +237,8 @@ mod tests {
     fn the_wrong_container_tag_or_element_type_is_refused() {
         for wire in [
             &[0x31, 0x03, 0x02, 0x01, 0x01][..], // SET OF
-            &[0x04, 0x03, 0x02, 0x01, 0x01],     // 基本型
-            &[0x30, 0x03, 0x04, 0x01, 0x01],     // INTEGER 之間混進 OCTET STRING
+            &[0x04, 0x03, 0x02, 0x01, 0x01],     // primitive
+            &[0x30, 0x03, 0x04, 0x01, 0x01],     // an OCTET STRING among the INTEGERs
         ] {
             let error = Asn1SequenceOf::<Asn1Integer>::decode(wire, &options()).unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{wire:02X?}");

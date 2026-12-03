@@ -6,28 +6,32 @@ use crate::asn1_error::Asn1Error;
 use crate::decoding::tag_len;
 use crate::{Asn1Length, Asn1Reader, Kind};
 
-// 把 BIT STRING 的內容（不含未用位元數）當成一條 Read，分段也接成連續的 bytes
-// A 可以是 Asn1Reader 本身或 &mut Asn1Reader，finish 時連同未用位元數交還
+/// The contents of a BIT STRING, without the unused-bit counts, as one
+/// [`Read`]; segments are joined into one run of octets.
+///
+/// `A` is the [`Asn1Reader`] itself or `&mut Asn1Reader`; `finish` gives it
+/// back with the count of unused bits.
 pub struct Asn1BitStringReader<R: Read, A: BorrowMut<Asn1Reader<R>>> {
     reader: A,
-    // 游標是否在某段的內容裡
+    // Whether the cursor is inside the contents of a segment
     in_octets: bool,
-    // 還在幾層分段裡；0 表示讀完
+    // How many levels of segments are still open; 0 means done
     depth: usize,
-    // 最近一段的未用位元數
+    // The unused-bit count of the latest segment
     unused: u8,
-    // 是否已讀到結尾
+    // Whether the end has been read
     done: bool,
     _read: PhantomData<R>,
 }
 
 impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1BitStringReader<R, A> {
-    // read() 回 Begin 或 Primitive 之後呼叫，標籤為 BIT STRING
+    /// Called once `read` has given `Begin` or `Primitive`, tagged BIT STRING.
     pub fn with_reader(reader: A) -> io::Result<Self> {
         Self::new(reader, &[0x23])
     }
 
-    // tag 給建構形式；讀到的若是它的基本形式也接受（IMPLICIT 標籤）
+    /// `tag` is the constructed form; its primitive form is accepted too (an
+    /// IMPLICIT tag).
     pub fn new(mut reader: A, tag: &[u8]) -> io::Result<Self> {
         let (first, rest) = constructed(tag)?;
         let header = reader.borrow_mut().header();
@@ -59,21 +63,22 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1BitStringReader<R, A> {
         Ok(bits)
     }
 
-    // 讀到結尾後才有值
+    /// The count of unused bits of the last octet, once the end has been read.
     pub fn unused_bits(&self) -> Option<u8> {
         self.done.then_some(self.unused)
     }
 
-    // 跳過沒讀完的內容，交還 reader 與未用位元數；reader 停在這個值之後
+    /// Skips what is left of the contents and gives back the reader with the
+    /// count of unused bits; the reader is past this value.
     pub fn finish(mut self) -> io::Result<(A, u8)> {
         let mut buffer = [0u8; 1024];
         while self.read(&mut buffer)? > 0 {}
         Ok((self.reader, self.unused))
     }
 
-    // 讀一段開頭的未用位元數
+    // Reads the unused-bit count at the start of a segment
     fn begin_segment(&mut self) -> io::Result<()> {
-        // 只有最後一段可以有未用位元
+        // Only the last segment may have unused bits
         if self.unused != 0 {
             return Err(Asn1Error::MalformedValue.into());
         }
@@ -270,24 +275,24 @@ mod tests {
 
     #[test]
     fn unused_bits_before_the_last_segment_over_7_or_without_octets_are_malformed() {
-        // 不是最後一段卻有未用位元
+        // Unused bits in a segment that is not the last
         malformed(read_back(
             &[
                 0x23, 0x80, 0x03, 0x02, 0x01, 0xAA, 0x03, 0x02, 0x00, 0xBB, 0x00, 0x00,
             ],
             8,
         ));
-        // 超過 7
+        // Over 7
         malformed(read_back(&[0x03, 0x02, 0x08, 0xAA], 8));
-        // 有未用位元卻沒有資料
+        // Unused bits without octets
         malformed(read_back(&[0x03, 0x01, 0x03], 8));
-        // 連未用位元數都沒有
+        // Not even the unused-bit count
         malformed(read_back(&[0x23, 0x80, 0x03, 0x00, 0x00, 0x00], 8));
     }
 
     #[test]
     fn finish_gives_the_count_and_the_reader_back() {
-        // 分段的 BIT STRING，接著 INTEGER 5
+        // A segmented BIT STRING, then INTEGER 5
         let encoding = [
             0x23, 0x80, 0x03, 0x02, 0x00, 0xAA, 0x03, 0x02, 0x04, 0xB0, 0x00, 0x00, 0x02, 0x01,
             0x05,

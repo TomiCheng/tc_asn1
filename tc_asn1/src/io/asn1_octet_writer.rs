@@ -4,38 +4,43 @@ use std::marker::PhantomData;
 
 use crate::{Asn1Length, Asn1Writer};
 
-// 用 Write 寫出分段的 OCTET STRING：外層不定長的建構形式，每段是緩衝區大小的 04
-// A 可以是 Asn1Writer 本身或 &mut Asn1Writer，finish 時交還
+/// An OCTET STRING written through [`Write`] in segments: the constructed form
+/// with an indefinite length, each segment a `04` the size of the buffer.
+///
+/// `A` is the [`Asn1Writer`] itself or `&mut Asn1Writer`; `finish` gives it back.
+///
+/// # Examples
+///
 /// ```
 /// use std::io::{self, Write};
 /// use tc_asn1::io::Asn1OctetWriter;
 /// use tc_asn1::{Asn1Length, Asn1Writer};
 ///
-/// // 輸出可以是檔案或 socket；這裡用 Vec
+/// // The output may be a file or a socket; a Vec here
 /// let mut writer = Asn1Writer::new(Vec::new());
 ///
-/// // 放在 SEQUENCE 裡
+/// // Inside a SEQUENCE
 /// writer.begin(&[0x30], Asn1Length::Indefinite)?;
 ///
-/// // 借用 writer；大小未知的內容一路寫進去
+/// // Lend the writer; contents of unknown size are written as they come
 /// let mut octets = Asn1OctetWriter::with_writer(&mut writer)?;
 /// let mut source: &[u8] = b"contents of unknown size";
 /// io::copy(&mut source, &mut octets)?;
 /// octets.write_all(b", and more")?;
 /// octets.finish()?;
 ///
-/// // finish 之後 writer 回到 SEQUENCE 這層，可以繼續寫下一個欄位
+/// // After finish the writer is back at the SEQUENCE, ready for the next field
 /// writer.end()?;
 /// let encoded = writer.into_inner();
 ///
-/// // 自己給緩衝區：可以放在 stack 上，標籤用 [0] IMPLICIT
+/// // A buffer of your own, which may live on the stack, under [0] IMPLICIT
 /// let mut writer = Asn1Writer::new(Vec::new());
 /// let mut buffer = [0u8; 512];
 /// let mut octets = Asn1OctetWriter::new(&mut writer, &[0xA0], &mut buffer)?;
 /// octets.write_all(b"encrypted content")?;
 /// octets.finish()?;
 ///
-/// // 擁有 writer：finish 交還它
+/// // Hand the writer over: finish gives it back
 /// let mut octets = Asn1OctetWriter::with_writer(Asn1Writer::new(Vec::new()))?;
 /// octets.write_all(b"hi")?;
 /// let encoded = octets.finish()?.into_inner();
@@ -43,10 +48,10 @@ use crate::{Asn1Length, Asn1Writer};
 /// # Ok::<(), io::Error>(())
 /// ```
 pub struct Asn1OctetWriter<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]> = Vec<u8>> {
-    // finish 時取出；Drop 要清緩衝區，所以不能直接搬出欄位
+    // Taken out by finish; Drop wipes the buffer, so fields cannot be moved out
     writer: Option<A>,
     buffer: B,
-    // 緩衝區開頭還沒寫出的 bytes 數
+    // Octets at the start of the buffer not written yet
     filled: usize,
     _write: PhantomData<W>,
 }
@@ -81,7 +86,7 @@ impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Asn1OctetWriter<W, A
         })
     }
 
-    // 寫出最後一段與結尾，交還 writer
+    /// Writes the last segment and the end, and gives the writer back.
     pub fn finish(mut self) -> io::Result<A> {
         let mut writer = self.writer.take().expect("present until finish");
         let out = writer.borrow_mut();
@@ -163,7 +168,7 @@ mod tests {
 
     #[test]
     fn a_reader_is_cut_into_segments_of_the_buffer_size_whatever_it_reads() {
-        // 一次只給 7 bytes 的 reader
+        // A reader giving at most 7 octets at a time
         struct Trickle<'a>(&'a [u8]);
         impl io::Read for Trickle<'_> {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -279,7 +284,7 @@ mod tests {
             let mut octets = Asn1OctetWriter::with_writer(&mut writer).unwrap();
             octets.write_all(b"abc").unwrap();
         }
-        // 游標還在 OCTET STRING 裡，緩衝區裡的 bytes 已遺失
+        // The cursor is still inside the OCTET STRING; the buffered octets are lost
         writer.end().unwrap();
         assert_eq!(writer.into_inner(), [0x24, 0x80, 0x00, 0x00]);
     }
@@ -300,7 +305,7 @@ mod tests {
             writer.into_inner(),
             [
                 0x30, 0x80, // SEQUENCE
-                0x24, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0x00, 0x00, // 內容
+                0x24, 0x80, 0x04, 0x02, b'a', b'b', 0x04, 0x01, b'c', 0x00, 0x00, // contents
                 0x05, 0x00, 0x00, 0x00,
             ]
         );

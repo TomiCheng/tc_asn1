@@ -293,7 +293,7 @@ impl TryFrom<&Asn1Real> for f64 {
             [3, ..] => {
                 let (negative, digits, exponent) = decimal_parts(contents)?;
                 let e = exponent.to_i64()?;
-                // 正規化的尾數沒有結尾的零；精確的 binary64 不會超過這些保守上限
+                // A normalized mantissa has no trailing zeros; an exact binary64 stays within these conservative bounds
                 if !(-1074..=308).contains(&e) || digits.len() > 800 {
                     return Err(Asn1Error::InexactValue.into());
                 }
@@ -325,7 +325,7 @@ impl TryFrom<&Asn1Real> for f64 {
 impl DecodeContent for Asn1Real {
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         let decoded = decode(value)?;
-        // DER 內容是正規化形式（X.690 §11.3），也就是值所存的；其他形式都不是 DER
+        // The DER contents are the normalized form (X.690 §11.3), which is what the value stores; any other form is not DER
         if context.is_der() && decoded.contents != value {
             return Err(Asn1Error::NotDer.into());
         }
@@ -415,7 +415,7 @@ mod tests {
             Asn1Real::from_binary_parts(true, &[0x00], &[0x05]).unwrap(),
             Asn1Real::from(-0.0)
         );
-        // 3 × 2^-1 寫成 6 × 2^-2
+        // 3 × 2^-1 written as 6 × 2^-2
         assert_eq!(
             Asn1Real::from_binary_parts(false, &[0x06], &[0xFE]).unwrap(),
             Asn1Real::from(1.5)

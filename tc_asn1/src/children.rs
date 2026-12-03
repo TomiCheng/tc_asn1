@@ -4,19 +4,21 @@ use crate::asn1_error::Asn1Error;
 use crate::decoding_context::DepthScope;
 use crate::{Asn1Ref, DecodeContent, DecodeInner, DecodingContext, Tagged};
 
-// 建構形式裡的元素，深一層；可當 Iterator 逐一借出，也有 SEQUENCE 欄位用的讀法
-// 選用欄位先 peek，不符就留給下一個欄位
+/// The elements of a constructed value, one level deeper: an [`Iterator`]
+/// over them, plus the reads a SEQUENCE needs for its fields. An optional
+/// field peeks first and leaves a mismatch for the next field.
 pub struct Children<'a, 'b> {
     rest: &'a [u8],
     remaining: usize,
     oversized: bool,
     scope: DepthScope<'b>,
-    // peek 讀到、還沒被 next 取走的元素
+    // The element peek read and next has not taken yet
     lookahead: Option<Asn1Ref<'a>>,
 }
 
 impl<'a, 'b> Children<'a, 'b> {
-    // 沒有外層標籤與長度的內容，例如 IMPLICIT 標籤下的欄位
+    /// The elements in contents octets without an outer tag or length, such as
+    /// the fields under an IMPLICIT tag.
     pub fn from_contents(rest: &'a [u8], context: &'b mut DecodingContext) -> io::Result<Self> {
         let mut scope = context.enter()?;
         let options = scope.context().options();
@@ -37,7 +39,7 @@ impl<'a, 'b> Children<'a, 'b> {
         self.scope.context()
     }
 
-    // 下一個元素但不取走；結尾時是 None
+    /// The next element without taking it; `None` at the end.
     pub fn peek(&mut self) -> io::Result<Option<Asn1Ref<'a>>> {
         if self.lookahead.is_none() {
             self.lookahead = self.advance().transpose()?;
@@ -49,7 +51,7 @@ impl<'a, 'b> Children<'a, 'b> {
         self.required()?.decode_as(self.context())
     }
 
-    // OPTIONAL：下一個元素帶 T::TAG 才讀
+    /// An OPTIONAL field: read only when the next element carries `T::TAG`.
     pub fn get_opt<T: DecodeInner + Tagged>(&mut self) -> io::Result<Option<T>> {
         match self.peek()? {
             Some(child) if child.tag() == T::TAG => self.get().map(Some),
@@ -57,7 +59,8 @@ impl<'a, 'b> Children<'a, 'b> {
         }
     }
 
-    // DEFAULT：DER 下不能寫出等於預設值的值（X.690 §11.5）
+    /// A field with a DEFAULT: under DER a value equal to the default must not
+    /// be written (X.690 §11.5).
     pub fn get_default<T: DecodeInner + Tagged + PartialEq>(
         &mut self,
         default: T,
@@ -66,7 +69,8 @@ impl<'a, 'b> Children<'a, 'b> {
         self.or_default(value, default)
     }
 
-    // 不論標籤，結尾時是 None：例如最後一個 OPTIONAL 的 CHOICE
+    /// The next element whatever its tag, `None` at the end: for a trailing
+    /// OPTIONAL CHOICE.
     pub fn get_any_opt<T: DecodeInner>(&mut self) -> io::Result<Option<T>> {
         match self.peek()? {
             Some(_) => self.get().map(Some),
@@ -74,7 +78,8 @@ impl<'a, 'b> Children<'a, 'b> {
         }
     }
 
-    // [n] EXPLICIT T；tag 是外層的標籤（[0] 是 [0xA0]），裡面只能有一個元素
+    /// A `[n] EXPLICIT T` field; `tag` is the wrapper's (`[0xA0]` for `[0]`),
+    /// which must hold exactly one element.
     pub fn get_explicit<T: DecodeInner>(&mut self, tag: impl AsRef<[u8]>) -> io::Result<T> {
         let wrapper = self.required()?.assert_tag(tag.as_ref())?;
         self.unwrap_explicit(wrapper)
@@ -99,7 +104,8 @@ impl<'a, 'b> Children<'a, 'b> {
         self.or_default(value, default)
     }
 
-    // [n] IMPLICIT T；tag 取代 T 自己的標籤，內容依 T 解讀
+    /// A `[n] IMPLICIT T` field; `tag` replaces T's own and the contents are
+    /// read as a `T`.
     pub fn get_implicit<T: DecodeContent>(&mut self, tag: impl AsRef<[u8]>) -> io::Result<T> {
         let element = self.required()?.assert_tag(tag.as_ref())?;
         T::decode_content(element.value(), self.context())
@@ -124,7 +130,7 @@ impl<'a, 'b> Children<'a, 'b> {
         self.or_default(value, default)
     }
 
-    // 確認元素都讀完了
+    /// Checks that every element has been read.
     pub fn end(mut self) -> io::Result<()> {
         match self.next().transpose()? {
             None => Ok(()),
@@ -187,7 +193,7 @@ impl<'a, 'b> Children<'a, 'b> {
                 Some(Ok(child))
             }
             Err(error) => {
-                // 錯誤之後不再往下讀
+                // Nothing more is read after an error
                 self.rest = &[];
                 Some(Err(error))
             }
@@ -240,9 +246,9 @@ mod tests {
         let mut children = element.children(&mut context).unwrap();
         assert_eq!(children.context().depth(), 1);
         assert_eq!(children.peek().unwrap().unwrap().tag(), [0x02]);
-        // 取走的是 peek 過的那個
+        // The one taken is the one peeked
         assert_eq!(children.next().unwrap().unwrap().tag(), [0x02]);
-        // 下一個是 04，留在原位
+        // The next is 04, left in place
         assert!(children.get_opt::<Asn1Integer>().unwrap().is_none());
         assert_eq!(
             children.get_opt::<Asn1OctetString>().unwrap(),
@@ -401,7 +407,7 @@ mod tests {
 
     #[test]
     fn implicit_keeps_the_contexts_der_contents_rules() {
-        // BER 的 TRUE，DER 要 FF
+        // TRUE under BER, DER wants FF
         let wire = [0x30, 0x03, 0x81, 0x01, 0x01];
         for (mut context, accepted) in [(ber(), true), (der(), false)] {
             let element = Asn1Ref::parse(&wire, &mut context).unwrap();

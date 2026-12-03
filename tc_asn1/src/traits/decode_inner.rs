@@ -40,7 +40,7 @@ pub(crate) fn expect_tag<R: Read>(
     Ok(())
 }
 
-// DER 的長度一定是定長且最短形式（X.690 §10.1）
+// Under DER a length is always definite and in the shortest form (X.690 §10.1)
 pub(crate) fn check_der_length<R: Read>(reader: &Asn1Reader<R>, tag_len: usize) -> io::Result<()> {
     let shortest = match reader.length() {
         Some(Asn1Length::Definite(len)) => {

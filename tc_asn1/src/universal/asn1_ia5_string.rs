@@ -40,7 +40,7 @@ impl DecodeContent for Asn1Ia5String {
         if !value.is_ascii() {
             return Err(Asn1Error::MalformedValue.into());
         }
-        // ASCII 是 UTF-8 的子集，上面檢查過後不會失敗
+        // ASCII is a subset of UTF-8, so this cannot fail after the check above
         let text = std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
         Ok(Self {
             text: String::from(text),

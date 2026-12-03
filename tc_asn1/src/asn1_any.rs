@@ -7,7 +7,7 @@ use crate::{
     EncodeContent, EncodeTagged, EncodingOptions, Kind,
 };
 
-// 原樣保存一個完整 TLV，寫出時逐位元組照抄
+/// One complete TLV kept as read, written back octet for octet.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Any {
     raw: Vec<u8>,
@@ -50,7 +50,8 @@ impl Asn1Any {
         &self.raw[self.value_offset..self.eoc_offset]
     }
 
-    // 切成各部分，不重新解析；可再用 children 走訪
+    /// The stored element split into its parts, without parsing it again; walk
+    /// its children through [`Asn1Ref::children`].
     pub fn as_ref(&self) -> Asn1Ref<'_> {
         Asn1Ref::from_validated_parts(
             &self.raw,
@@ -73,7 +74,7 @@ impl From<&Asn1Ref<'_>> for Asn1Any {
     }
 }
 
-// 把 reader 目前所在的節點（含標頭）接到 raw 後面；DER 下順便檢查標頭
+// Appends the node the reader is on, header included, to raw; under DER also checks the header
 fn append_header<R: Read>(
     reader: &Asn1Reader<R>,
     context: &DecodingContext,
@@ -136,7 +137,7 @@ impl DecodeInner for Asn1Any {
             });
         }
 
-        // 每層記下是否為不定長，遇到 End 時補回 00 00
+        // Each level records whether its length is indefinite, so End puts back 00 00
         let mut indefinite = vec![reader.length() == Some(Asn1Length::Indefinite)];
         let mut eoc_offset = 0;
         while let Some(outer) = indefinite.last().copied() {
@@ -172,7 +173,7 @@ impl DecodeInner for Asn1Any {
 
 impl Decode for Asn1Any {}
 
-// 換標籤（IMPLICIT）時只寫內容，長度改為定長
+// Under another tag (IMPLICIT) only the contents are kept, with a definite length
 impl EncodeContent for Asn1Any {
     fn encode_content_to_writer<W: Write>(
         &self,
@@ -209,7 +210,7 @@ impl Encode for Asn1Any {
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1Any {
-    // 只留標籤，長度 0：仍是合法的 TLV
+    // Only the tag is kept, with length 0: still a valid TLV
     fn zeroize(&mut self) {
         let tag_len = self.length_offset;
         self.raw.truncate(tag_len);
@@ -232,7 +233,7 @@ mod tests {
 
     #[test]
     fn as_ref_and_from_a_ref_keep_the_same_parts() {
-        // [0] 不定長 { INTEGER 5, NULL }，後面多一個 byte
+        // [0] indefinite { INTEGER 5, NULL }, followed by one more octet
         let wire = [0xA0, 0x80, 0x02, 0x01, 0x05, 0x05, 0x00, 0x00, 0x00, 0xFF];
         let options = DecodingOptions::default();
         let (_, any) = Asn1Any::decode(&wire, &options).unwrap();
@@ -304,9 +305,9 @@ mod tests {
             asn1_result(Asn1Any::decode_der(&nested_non_minimal, &options())),
             Err(Asn1Error::NotDer)
         ));
-        // 內容規則不檢查：BOOLEAN 01 當成 Any 可以通過
+        // Contents rules are not checked: BOOLEAN 01 passes as an Any
         assert!(Asn1Any::decode_der(&[0x01, 0x01, 0x01], &options()).is_ok());
-        // 已知 universal 標籤的形式不對
+        // A known universal tag in the wrong form
         assert!(matches!(
             asn1_result(Asn1Any::decode_der(&[0x24, 0x02, 0x04, 0x00], &options())),
             Err(Asn1Error::NotDer)

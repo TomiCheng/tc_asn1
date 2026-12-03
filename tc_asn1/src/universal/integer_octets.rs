@@ -3,7 +3,7 @@ use std::io;
 pub(crate) fn validate_integer_octets(bytes: &[u8]) -> io::Result<()> {
     match bytes {
         [] => Err(malformed()),
-        // 多餘的符號位元組（X.690 8.3.2），BER 也禁止。
+        // A redundant sign octet (X.690 8.3.2), refused under BER too.
         [0x00, next, ..] if next & 0x80 == 0 => Err(malformed()),
         [0xFF, next, ..] if next & 0x80 != 0 => Err(malformed()),
         _ => Ok(()),

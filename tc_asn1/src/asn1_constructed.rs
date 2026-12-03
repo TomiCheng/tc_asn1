@@ -10,7 +10,7 @@ use crate::{
     Encode, EncodeContent, EncodeTagged, EncodingOptions, Kind,
 };
 
-// 任意標籤的建構型容器
+/// A constructed value under any tag, holding elements of one type.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct Asn1Constructed<T> {
     tag: Vec<u8>,
@@ -57,7 +57,7 @@ impl<T: DecodeInner> DecodeInner for Asn1Constructed<T> {
             check_der_header(reader)?;
         }
         let tag = reader.header()[..tag_len(reader.header())].to_vec();
-        // 子節點的讀法與 SEQUENCE OF 相同
+        // The children are read as for SEQUENCE OF
         let items = Asn1SequenceOf::<T>::decode_content_from_reader(reader, context)?;
         Ok(Self {
             tag,

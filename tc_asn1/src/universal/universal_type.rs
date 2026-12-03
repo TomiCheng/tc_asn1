@@ -1,4 +1,4 @@
-// 標準的 DecodeInner／Decode／Tagged／Encode：只認自己的 TAG
+// The standard DecodeInner, Decode, Tagged and Encode: only the type's own TAG
 macro_rules! universal_type {
     ($name:ty) => {
         impl crate::DecodeInner for $name {

@@ -36,8 +36,8 @@ impl fmt::Display for Asn1Boolean {
 impl DecodeContent for Asn1Boolean {
     fn decode_content(value: &[u8], context: &mut DecodingContext) -> io::Result<Self> {
         match value {
-            // BER 接受任何非零位元組為 TRUE；DER 的 TRUE 只能是 FF（X.690 §11.1）。
-            // 重新編碼一律寫成 FF。
+            // BER takes any nonzero octet as TRUE; under DER TRUE is FF only (X.690 §11.1).
+            // Encoding always writes FF.
             [octet] => {
                 if context.is_der() && !matches!(octet, 0x00 | 0xFF) {
                     return Err(io::Error::new(

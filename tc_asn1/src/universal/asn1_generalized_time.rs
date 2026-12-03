@@ -44,7 +44,7 @@ fn read_fraction(fraction: &[u8], context: &DecodingContext) -> io::Result<u32> 
         .fold(0u32, |value, digit| value * 10 + u32::from(digit - b'0'));
     Ok(value * 10u32.pow(9 - digits.len() as u32))
 }
-// 欄位順序就是時間順序，derive 的 Ord 比的是時刻
+// The fields are in time order, so the derived Ord compares instants
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct Asn1GeneralizedTime {
     date_time: DateTime,
@@ -368,7 +368,7 @@ mod tests {
                 "{wire:02X?}"
             );
         }
-        // 寫回時是 DER 形式
+        // written back in the DER form
         let value = decode(b"\x18\x1220401231235959,50Z", false).unwrap();
         assert_eq!(
             value.encode_to_vec(&EncodingOptions::DER).unwrap(),
@@ -429,7 +429,7 @@ mod tests {
         assert_eq!(micro.nanosecond(), 123_456_000);
         assert_eq!(micro.millisecond(), 123);
 
-        // 讀取時無條件捨去
+        // truncated when read
         let nano = whole.with_nanosecond(123_456_789).unwrap();
         assert_eq!((nano.millisecond(), nano.microsecond()), (123, 123_456));
         let top = whole.with_nanosecond(999_999_999).unwrap();

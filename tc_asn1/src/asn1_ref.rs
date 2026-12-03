@@ -5,7 +5,7 @@ use crate::decoding::{check_der_header, tag_len};
 use crate::traits::decode_inner::read_node;
 use crate::{Asn1Class, Asn1Length, Asn1Reader, Children, DecodeInner, DecodingContext};
 
-// 從緩衝區借出的一個 TLV，不複製也不解讀內容
+/// One TLV borrowed from a buffer, neither copied nor interpreted.
 #[derive(Clone, Copy, Debug)]
 pub struct Asn1Ref<'a> {
     raw: &'a [u8],
@@ -15,7 +15,7 @@ pub struct Asn1Ref<'a> {
 }
 
 impl<'a> Asn1Ref<'a> {
-    // raw 是已檢查過的完整 TLV，三個 offset 分別是長度、內容、結尾 00 00 的起點
+    // raw is a complete TLV already checked; the offsets are where the length, the contents and the end-of-contents octets start
     pub(crate) fn from_validated_parts(
         raw: &'a [u8],
         length_offset: usize,
@@ -30,7 +30,7 @@ impl<'a> Asn1Ref<'a> {
         }
     }
 
-    // 讀開頭的一個 TLV；後面多出的 bytes 不管
+    /// Reads the TLV at the start of `buff`; octets after it are left alone.
     pub fn parse(buff: &'a [u8], context: &mut DecodingContext) -> io::Result<Self> {
         let mut reader = Asn1Reader::new(buff, context.options().clone());
         read_node(&mut reader)?;
@@ -53,7 +53,7 @@ impl<'a> Asn1Ref<'a> {
         ))
     }
 
-    // 整個 TLV，含結尾的 00 00：簽章涵蓋的範圍
+    /// The whole TLV, end-of-contents octets included: what a signature covers.
     pub fn raw(&self) -> &'a [u8] {
         self.raw
     }
@@ -70,7 +70,7 @@ impl<'a> Asn1Ref<'a> {
         self.tag[0] & 0x20 != 0
     }
 
-    // 內容，不含結尾的 00 00
+    /// The contents octets, without the end-of-contents octets.
     pub fn value(&self) -> &'a [u8] {
         self.value
     }
@@ -79,12 +79,13 @@ impl<'a> Asn1Ref<'a> {
         self.raw.len()
     }
 
-    // 不定長時是 00 00，否則是空的
+    /// `00 00` after an indefinite length, empty otherwise.
     pub fn eoc(&self) -> &'a [u8] {
         self.eoc
     }
 
-    // 建構形式裡的元素，深一層；基本形式則沒有元素
+    /// The elements inside a constructed value, one level deeper; none for a
+    /// primitive one.
     pub fn children<'b>(&self, context: &'b mut DecodingContext) -> io::Result<Children<'a, 'b>> {
         let contents = if self.is_constructed() {
             self.value
@@ -200,7 +201,7 @@ mod tests {
             asn1_result(Asn1Ref::parse(&[0x24, 0x03, 0x04, 0x01, 0xAA], &mut der())),
             Err(Asn1Error::NotDer)
         ));
-        // 內容不檢查：INTEGER 多出前導 0 仍可借出
+        // Contents are not checked: an INTEGER with an extra leading zero is still borrowed
         assert!(Asn1Ref::parse(&[0x02, 0x02, 0x00, 0x05], &mut der()).is_ok());
     }
 

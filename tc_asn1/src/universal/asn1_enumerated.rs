@@ -51,7 +51,7 @@ impl TryFrom<&Asn1Enumerated> for u64 {
         if value.value[0] & 0x80 != 0 {
             return Err(Asn1Error::MalformedValue.into());
         }
-        // 去掉符號位元組；零剩下空切片，fold 結果是零
+        // Drop the sign octet; zero leaves an empty slice and folds to zero
         let bytes = value.value.strip_prefix(&[0]).unwrap_or(&value.value);
         if bytes.len() > 8 {
             return Err(Asn1Error::LengthOverflow.into());

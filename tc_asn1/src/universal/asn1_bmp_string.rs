@@ -48,7 +48,7 @@ impl DecodeContent for Asn1BmpString {
         let mut text = String::with_capacity(units.len());
         for bytes in units {
             let unit = u16::from_be_bytes([bytes[0], bytes[1]]);
-            // from_u32 拒絕 D800-DFFF，UCS-2 本來就不能有
+            // from_u32 refuses D800-DFFF, which UCS-2 cannot hold anyway
             let ch = char::from_u32(u32::from(unit)).ok_or(Asn1Error::MalformedValue)?;
             text.push(ch);
         }

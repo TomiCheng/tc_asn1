@@ -1,6 +1,7 @@
 use std::{fmt, io};
 
-// 細分的錯誤，包在 io::Error（InvalidData）裡，可用 downcast 取出
+/// The named reasons an encoding is rejected, carried inside an
+/// [`std::io::Error`] of kind `InvalidData` and taken back with `downcast_ref`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum Asn1Error {

@@ -1,4 +1,4 @@
-//! tc_asn1 0.3.0 的重新設計。
+//! ASN.1 BER, CER and DER for Rust, with streaming at the core.
 
 mod asn1_any;
 mod asn1_class;

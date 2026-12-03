@@ -130,7 +130,7 @@ mod tests {
                 let mut inner = outer.context().enter().unwrap();
                 assert_eq!(inner.context().depth(), 2);
                 assert!(inner.context().enter().is_err());
-                // 失敗的 enter 不改變深度
+                // A failed enter leaves the depth unchanged
                 assert_eq!(inner.context().depth(), 2);
             }
             assert_eq!(outer.context().depth(), 1);
@@ -160,7 +160,7 @@ mod tests {
                 let nested = der.context().enter_der();
                 assert!(nested.options().depth() > 0);
             }
-            // 內層的 guard 還原成 DER，不是 BER
+            // The inner guard restores DER, not BER
             assert!(der.context().is_der());
         }
         assert!(!context.is_der());

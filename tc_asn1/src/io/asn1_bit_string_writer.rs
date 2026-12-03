@@ -4,14 +4,16 @@ use std::marker::PhantomData;
 
 use crate::{Asn1Length, Asn1Writer};
 
-// 用 Write 寫出分段的 BIT STRING：外層不定長的建構形式，每段是 03，
-// 未用位元數在 finish 時寫進最後一段
-// A 可以是 Asn1Writer 本身或 &mut Asn1Writer，finish 時交還
+/// A BIT STRING written through [`Write`] in segments: the constructed form
+/// with an indefinite length, each segment a `03`, and the count of unused
+/// bits written into the last segment by `finish`.
+///
+/// `A` is the [`Asn1Writer`] itself or `&mut Asn1Writer`; `finish` gives it back.
 pub struct Asn1BitStringWriter<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]> = Vec<u8>> {
-    // finish 時取出；Drop 要清緩衝區，所以不能直接搬出欄位
+    // Taken out by finish; Drop wipes the buffer, so fields cannot be moved out
     writer: Option<A>,
     buffer: B,
-    // 緩衝區開頭還沒寫出的 bytes 數
+    // Octets at the start of the buffer not written yet
     filled: usize,
     _write: PhantomData<W>,
 }
@@ -47,7 +49,8 @@ impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Asn1BitStringWriter<
         })
     }
 
-    // 寫出最後一段（帶未用位元數）與結尾，交還 writer
+    /// Writes the last segment, with the count of unused bits, and the end, and
+    /// gives the writer back.
     pub fn finish(mut self, unused: u8) -> io::Result<A> {
         if unused > 7 || (self.filled == 0 && unused != 0) {
             return Err(refused("a count of unused bits over 7, or with no octets"));
@@ -79,7 +82,7 @@ impl<W: Write, A: BorrowMut<Asn1Writer<W>>, B: AsMut<[u8]>> Write for Asn1BitStr
                 write_segment(writer.borrow_mut(), 0, self.buffer.as_mut())?;
                 self.filled = 0;
             }
-            // 剩下超過一個緩衝區時直接寫一段，保證最後一段一定有資料可帶未用位元數
+            // With more than a buffer left, write a segment directly, so the last segment always has octets to carry the count
             if self.filled == 0 && rest.len() > size {
                 let (segment, after) = rest.split_at(size);
                 write_segment(self.out(), 0, segment)?;

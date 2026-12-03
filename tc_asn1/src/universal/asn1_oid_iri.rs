@@ -129,7 +129,7 @@ mod tests {
         ] {
             assert!(valid_label(label), "{label:?}");
         }
-        // 第三、四個位置的 `--` 保留給 IDNA 前綴
+        // `--` in the third and fourth places is reserved for IDNA prefixes
         for label in ["", "01", "-a", "a-", "ab--cd", "a b", "a/b", "\u{FFFE}"] {
             assert!(!valid_label(label), "{label:?}");
         }

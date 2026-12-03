@@ -2,7 +2,7 @@ use std::io::{self, Write};
 
 use crate::{Asn1Writer, Encode, EncodeContent, EncodeTagged, EncodingOptions};
 
-// [tag] { inner 的完整 TLV }
+/// `[tag] { the whole TLV of inner }`: the encoding side of an EXPLICIT tag.
 pub struct Explicit<'a, T> {
     tag: &'a [u8],
     inner: &'a T,
@@ -48,7 +48,8 @@ impl<T: Encode> Encode for Explicit<'_, T> {
     }
 }
 
-// 以 tag 取代 inner 自己的標籤，內容不變
+/// `inner` under `tag` instead of its own, contents unchanged: the encoding
+/// side of an IMPLICIT tag.
 pub struct Implicit<'a, T> {
     tag: &'a [u8],
     inner: &'a T,
@@ -142,7 +143,7 @@ mod tests {
         let retagged = Implicit::new(&[0xA1], &set);
         assert_eq!(
             retagged.encode_to_vec(&rules(EncodingType::Der)).unwrap(),
-            [0xA1, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02] // 照 SET OF 排序
+            [0xA1, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02] // sorted as a SET OF
         );
         assert_eq!(
             retagged
@@ -150,7 +151,7 @@ mod tests {
                 .unwrap(),
             [0xA1, 0x06, 0x02, 0x01, 0x02, 0x02, 0x01, 0x01]
         );
-        // 基本型在新標籤下保留內容
+        // A primitive type keeps its contents under the new tag
         let octets = Asn1OctetString::new(&[0xAA, 0xBB]);
         assert_eq!(
             Implicit::new(&[0x84], &octets)
@@ -158,7 +159,7 @@ mod tests {
                 .unwrap(),
             [0x84, 0x02, 0xAA, 0xBB]
         );
-        // 建構型的 inner 會強制打開建構位元
+        // A constructed inner sets the constructed bit
         assert_eq!(
             Implicit::new(&[0x81], &set)
                 .encode_to_vec(&rules(EncodingType::Der))

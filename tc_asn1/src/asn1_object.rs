@@ -14,7 +14,8 @@ use crate::{
 
 mod dump;
 
-// 沒有 schema 時用的樹：依標籤解讀成對應的 universal 型別，認不得的留成 Any
+/// A tree for reading and writing without a schema: each element becomes the
+/// universal type of its tag, and what is not recognized stays an [`Asn1Any`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Asn1Object {
     Boolean(Asn1Boolean),
@@ -89,7 +90,7 @@ from_variant! {
     Unknown: Asn1Any,
 }
 
-// 每個變體都轉給內層的同名方法
+// Forwards every variant to the method of the same name on the inner value
 macro_rules! each {
     ($self:expr, $inner:ident => $body:expr) => {
         match $self {

@@ -192,7 +192,7 @@ impl FromStr for Asn1Oid {
     fn from_str(s: &str) -> io::Result<Self> {
         let mut arcs = Vec::new();
         for part in s.split('.') {
-            // 空段、非數字或超過 u64 都是錯誤輸入
+            // An empty arc, a non-digit or a value over u64 is bad input
             let arc = part.parse::<u64>().map_err(|_| Asn1Error::MalformedValue)?;
             arcs.push(arc);
         }

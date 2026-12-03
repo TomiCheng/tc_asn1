@@ -138,7 +138,7 @@ mod tests {
             asn1_result(Asn1OctetString::from(vec![0; 1001]).encode_to_vec(&cer)),
             Err(Asn1Error::PrimitiveTooLong)
         ));
-        // 其他規則不受限
+        // no limit under the other rules
         assert_eq!(
             Asn1OctetString::from(vec![0; 1001])
                 .encode_to_vec(&der())

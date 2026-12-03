@@ -54,7 +54,7 @@ fn tag_number(tag: &[u8]) -> Option<u64> {
     for byte in &tag[1..] {
         number = number.checked_shl(7)?.checked_add(u64::from(byte & 0x7F))?;
         if number >> 57 != 0 && byte & 0x80 != 0 {
-            return None; // 下一組會溢位
+            return None; // the next group would overflow
         }
     }
     Some(number)

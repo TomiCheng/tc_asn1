@@ -48,7 +48,7 @@ impl DecodeContent for Asn1PrintableString {
         if !value.iter().all(|b| is_printable(*b)) {
             return Err(Asn1Error::MalformedValue.into());
         }
-        // 字元集是 ASCII 的子集，必為合法 UTF-8
+        // The character set is a subset of ASCII, so always valid UTF-8
         let text = std::str::from_utf8(value).map_err(|_| Asn1Error::MalformedValue)?;
         Ok(Self {
             text: String::from(text),

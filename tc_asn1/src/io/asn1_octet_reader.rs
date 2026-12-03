@@ -6,24 +6,27 @@ use crate::asn1_error::Asn1Error;
 use crate::decoding::tag_len;
 use crate::{Asn1Reader, Kind};
 
-// 把 OCTET STRING 的內容當成一條 Read：分段（建構形式）也接成連續的 bytes
-// A 可以是 Asn1Reader 本身或 &mut Asn1Reader，finish 時交還
+/// The contents of an OCTET STRING as one [`Read`]: segments (the
+/// constructed form) are joined into one run of octets.
+///
+/// `A` is the [`Asn1Reader`] itself or `&mut Asn1Reader`; `finish` gives it back.
 pub struct Asn1OctetReader<R: Read, A: BorrowMut<Asn1Reader<R>>> {
     reader: A,
-    // 游標是否在某個基本形式的內容裡
+    // Whether the cursor is inside the contents of a primitive segment
     in_octets: bool,
-    // 還在幾層分段裡；0 表示讀完
+    // How many levels of segments are still open; 0 means done
     depth: usize,
     _read: PhantomData<R>,
 }
 
 impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1OctetReader<R, A> {
-    // read() 回 Begin 或 Primitive 之後呼叫，標籤為 OCTET STRING
+    /// Called once `read` has given `Begin` or `Primitive`, tagged OCTET STRING.
     pub fn with_reader(reader: A) -> io::Result<Self> {
         Self::new(reader, &[0x24])
     }
 
-    // tag 給建構形式；讀到的若是它的基本形式也接受（IMPLICIT 標籤）
+    /// `tag` is the constructed form; its primitive form is accepted too (an
+    /// IMPLICIT tag).
     pub fn new(mut reader: A, tag: &[u8]) -> io::Result<Self> {
         let (first, rest) = constructed(tag)?;
         let current = reader.borrow_mut();
@@ -50,7 +53,8 @@ impl<R: Read, A: BorrowMut<Asn1Reader<R>>> Asn1OctetReader<R, A> {
         })
     }
 
-    // 跳過沒讀完的內容，交還 reader；reader 停在這個值之後
+    /// Skips what is left of the contents and gives back the reader; the reader
+    /// is past this value.
     pub fn finish(mut self) -> io::Result<A> {
         let mut buffer = [0u8; 1024];
         while self.read(&mut buffer)? > 0 {}
@@ -142,13 +146,13 @@ mod tests {
     #[test]
     fn segments_inside_segments_read_as_one_stream_and_the_reader_goes_on() {
         let encoding = [
-            0x24, 0x80, // 分段
+            0x24, 0x80, // segmented
             0x04, 0x02, b'a', b'b', //
-            0x24, 0x06, 0x04, 0x01, b'c', 0x04, 0x01, b'd', // 內層分段，定長
-            0x04, 0x00, // 空的一段
-            0x24, 0x80, 0x04, 0x01, b'e', 0x00, 0x00, // 內層分段，不定長
+            0x24, 0x06, 0x04, 0x01, b'c', 0x04, 0x01, b'd', // inner segments, definite
+            0x04, 0x00, // an empty segment
+            0x24, 0x80, 0x04, 0x01, b'e', 0x00, 0x00, // inner segments, indefinite
             0x00, 0x00, //
-            0x02, 0x01, 0x05, // 下一個值
+            0x02, 0x01, 0x05, // the next value
         ];
         let mut reader = started(&encoding);
         let mut octets = Asn1OctetReader::with_reader(&mut reader).unwrap();

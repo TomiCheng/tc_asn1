@@ -345,7 +345,7 @@ mod tests {
 
     #[test]
     fn skip_after_begin_passes_the_whole_subtree_whatever_its_lengths() {
-        // SEQUENCE { [0] 不定長 { SEQUENCE { INTEGER 1 }, OCTET STRING AA }, INTEGER 2 }
+        // SEQUENCE { [0] indefinite { SEQUENCE { INTEGER 1 }, OCTET STRING AA }, INTEGER 2 }
         let input = [
             0x30, 0x0F, 0xA0, 0x80, 0x30, 0x03, 0x02, 0x01, 0x01, 0x04, 0x01, 0xAA, 0x00, 0x00,
             0x02, 0x01, 0x02,

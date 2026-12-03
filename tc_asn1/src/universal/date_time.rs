@@ -143,7 +143,7 @@ impl DateTime {
     ) -> Result<(u16, u8, u8, u8, u8, u8), Asn1Error> {
         use chrono::{Datelike, Timelike};
         let year = u16::try_from(value.year()).map_err(|_| Asn1Error::MalformedValue)?;
-        // chrono 保證其餘欄位落在 1-12、1-31、0-23、0-59
+        // chrono keeps the other fields within 1-12, 1-31, 0-23 and 0-59
         Ok((
             year,
             value.month() as u8,

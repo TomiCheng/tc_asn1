@@ -30,7 +30,7 @@ impl Asn1Integer {
         let significant = &magnitude[start..];
         let mut value = Vec::with_capacity(significant.len() + 1);
         if significant.first().is_none_or(|b| b & 0x80 != 0) {
-            value.push(0x00); // 零是單一 00；最高位元為 1 時要補符號位元組
+            value.push(0x00); // zero is a single 00; a set top bit needs a sign octet
         }
         value.extend_from_slice(significant);
         Self { value }
@@ -84,7 +84,7 @@ impl Asn1Integer {
     fn magnitude(&self) -> Vec<u8> {
         let mut magnitude = self.value.clone();
         if self.is_negative() {
-            // 二補數：反相後從低位加一
+            // Two's complement: invert, then add one from the low end
             let mut carry = true;
             for byte in magnitude.iter_mut().rev() {
                 *byte = !*byte;
@@ -271,7 +271,7 @@ impl Encode for Asn1Integer {
 
 #[cfg(feature = "zeroize")]
 impl tc_zeroize::Zeroize for Asn1Integer {
-    // 清除後留下 00，維持「至少一個位元組」的不變式，值變成 0
+    // Leaves 00, keeping at least one octet; the value becomes 0
     fn zeroize(&mut self) {
         tc_zeroize::Zeroize::zeroize(&mut self.value);
         self.value.push(0);
@@ -380,7 +380,7 @@ mod tests {
             i128::try_from(&Asn1Integer::from(i128::MIN)).unwrap(),
             i128::MIN
         );
-        // 2^128 的大小是 17 個位元組
+        // 2^128 takes 17 octets
         let too_big = Asn1Integer::from_unsigned_bytes(&[&[0x01][..], &[0x00; 16]].concat());
         assert!(u128::try_from(&too_big).is_err());
         assert!(i128::try_from(&too_big).is_err());
@@ -407,7 +407,7 @@ mod tests {
     fn a_long_value_takes_the_long_length_form() {
         let modulus = Asn1Integer::from_unsigned_bytes(&[0xC3; 256]);
         let wire = modulus.encode_to_vec(&der()).unwrap();
-        assert_eq!(wire[..5], [0x02, 0x82, 0x01, 0x01, 0x00]); // 257 個內容位元組
+        assert_eq!(wire[..5], [0x02, 0x82, 0x01, 0x01, 0x00]); // 257 contents octets
         assert_eq!(wire.len(), 261);
     }
 

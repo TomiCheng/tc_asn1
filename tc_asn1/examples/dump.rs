@@ -37,7 +37,7 @@ fn dump(input: impl Read) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
-    // SEQUENCE { INTEGER 5, [0] { OCTET STRING AA BB } }，[0] 用不定長
+    // SEQUENCE { INTEGER 5, [0] { OCTET STRING AA BB } }, [0] with an indefinite length
     let input = [
         0x30, 0x0B, 0x02, 0x01, 0x05, 0xA0, 0x80, 0x04, 0x02, 0xAA, 0xBB, 0x00, 0x00,
     ];

@@ -14,7 +14,7 @@ pub(crate) fn tag_len(header: &[u8]) -> usize {
         .map_or(header.len(), |index| index + 2)
 }
 
-// 不知道型別時，DER 下只能查標頭：標籤不是 0、已知標籤的形式對、長度最短定長
+// Without a type, DER can only check the header: the tag is not 0, a known tag has the right form, the length is shortest definite
 pub(crate) fn check_der_header<R: Read>(reader: &Asn1Reader<R>) -> io::Result<()> {
     let header = reader.header();
     let tag_len = tag_len(header);
@@ -26,7 +26,7 @@ pub(crate) fn check_der_header<R: Read>(reader: &Asn1Reader<R>) -> io::Result<()
     check_der_length(reader, tag_len)
 }
 
-// 已知的 universal 標籤在 DER 下只能用規定的基本／建構形式
+// Under DER a known universal tag only takes its prescribed primitive or constructed form
 pub(crate) fn check_der_tag(identifier: &[u8]) -> Result<(), Asn1Error> {
     if identifier[0] & 0xc0 != 0 {
         return Ok(());
