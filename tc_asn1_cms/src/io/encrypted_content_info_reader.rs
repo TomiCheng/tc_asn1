@@ -146,7 +146,9 @@ impl<'c, R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<'c, R,
         let Source::Reader(reader) = mem::replace(&mut self.source, Source::Gone) else {
             return Err(failed());
         };
-        self.source = Source::Content(Asn1OctetReader::new(reader, CONTENT)?);
+        let mut octets = Asn1OctetReader::new(reader, CONTENT);
+        octets.init()?;
+        self.source = Source::Content(octets);
         self.step = Step::Content;
         Ok(())
     }

@@ -54,6 +54,9 @@ around them.
   given, the bit string reader with its count of unused bits. A reader
   starts from the node `read` has just given. The writers no longer refuse
   DER and CER, since the writer underneath takes no rules.
+- `Asn1OctetReader::new` and `with_reader` only take their arguments and
+  return `Self`; the new `init` checks the tag and the node the reader is
+  at, and reading or `finish` before it is `InvalidInput`.
 - `Children::peek` returns `io::Result<Option<Asn1Ref>>`. The OPTIONAL and
   DEFAULT reads report an element that fails to parse instead of leaving it
   for `end`.

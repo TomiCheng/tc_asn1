@@ -283,7 +283,9 @@ let mut reader = Asn1Reader::new(&bytes[..], DecodingOptions::default());
 assert_eq!(reader.read()?, Some(Kind::Begin)); // the SEQUENCE
 assert_eq!(reader.read()?, Some(Kind::Begin)); // the segmented OCTET STRING
 let mut contents = String::new();
-Asn1OctetReader::with_reader(&mut reader)?.read_to_string(&mut contents)?;
+let mut octets = Asn1OctetReader::with_reader(&mut reader);
+octets.init()?;
+octets.read_to_string(&mut contents)?;
 assert_eq!(contents, "streamed contents");
 assert_eq!(reader.read()?, Some(Kind::End));
 # Ok::<(), std::io::Error>(())

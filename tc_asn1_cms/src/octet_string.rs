@@ -27,7 +27,8 @@ impl DecodeContent for Octets {
         if let Some(first) = tag.first_mut() {
             *first |= 0x20;
         }
-        let mut octets = Asn1OctetReader::new(reader, &tag)?;
+        let mut octets = Asn1OctetReader::new(reader, &tag);
+        octets.init()?;
         let mut bytes = Vec::new();
         octets.read_to_end(&mut bytes)?;
         octets.finish()?;
