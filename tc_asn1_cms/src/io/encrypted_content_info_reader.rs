@@ -1,168 +1,216 @@
-//! 串流讀取 RFC 5652 §6.1 `EncryptedContentInfo`，方法依下列欄位順序呼叫，每個都要呼叫。
-//!
-//! ```text
-//! EncryptedContentInfo ::= SEQUENCE {               -- begin
-//!     contentType ContentType,                      -- content_type
-//!     contentEncryptionAlgorithm ContentEncryptionAlgorithmIdentifier,
-//!                                                   -- read_content_encryption_algorithm
-//!     encryptedContent [0] IMPLICIT EncryptedContent OPTIONAL }
-//!                                                   -- has_content，再 content_octet
-//!                                                   -- end
-//! EncryptedContent ::= OCTET STRING
-//! ```
+use std::borrow::BorrowMut;
+use std::io::{self, Read};
+use std::marker::PhantomData;
+use std::mem;
 
-use std::io;
-
-use tc_asn1::Asn1Oid;
+use tc_asn1::extensions::Asn1ReaderDecode;
+use tc_asn1::io::Asn1OctetReader;
+use tc_asn1::{Asn1Error, Asn1Oid, Asn1Reader, DecodeInner, DecodingContext, Kind, tag};
 use tc_asn1_x509::alg::AlgorithmIdentifier;
 
-use super::Asn1OctetReader;
-use super::Asn1PeekRead;
-use super::field::{Lender, Lent};
-use super::field::{drain, enter, failed, misuse, peek_is, read_required};
+// encryptedContent [0] IMPLICIT OCTET STRING, constructed form; [0x80] is its primitive form
+const CONTENT: &[u8] = &[0xA0];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
-    Start,
-    Begun,
+    New,
+    Init,
     ContentType,
     Algorithm,
+    // encryptedContent is open in a child reader
+    Content,
+    // the SEQUENCE ended without encryptedContent; its end is read
     NoContent,
-    HasContent,
-    InContent,
-    Ended,
-    Failed,
 }
 
-pub struct EncryptedContentInfoReader<'a, T: Asn1PeekRead> {
-    out: Lender<'a, T, Asn1OctetReader<'a, T>>,
+// The reader, or the child reading encryptedContent that holds it
+enum Source<R: Read, A: BorrowMut<Asn1Reader<R>>> {
+    Reader(A),
+    Content(Asn1OctetReader<R, A>),
+    // a child that failed to open took the reader with it
+    Gone,
+}
+
+/// Reads an `EncryptedContentInfo` field by field from the reader.
+pub struct EncryptedContentInfoReader<'c, R: Read, A: BorrowMut<Asn1Reader<R>>> {
+    source: Source<R, A>,
+    context: &'c mut DecodingContext,
     step: Step,
+    _read: PhantomData<R>,
 }
 
-impl<'a, T: Asn1PeekRead> EncryptedContentInfoReader<'a, T> {
-    pub fn new(reader: &'a mut T) -> Self {
+impl<'c, R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<'c, R, A> {
+    /// Takes the reader and the context every field is decoded under; nothing
+    /// is read until [`init`](Self::init).
+    /// Constant time: reads nothing.
+    pub fn new(reader: A, context: &'c mut DecodingContext) -> Self {
         Self {
-            out: Lender::new(reader),
-            step: Step::Start,
+            source: Source::Reader(reader),
+            context,
+            step: Step::New,
+            _read: PhantomData,
         }
     }
 
-    pub fn begin(&mut self) -> io::Result<()> {
-        self.guard(|this| {
-            this.expect(Step::Start, Step::Start, "begin once, first")?;
-            enter(this.out.get()?, 0x30)?;
-            this.step = Step::Begun;
-            Ok(())
-        })
-    }
-
-    pub fn content_type(&mut self) -> io::Result<Asn1Oid> {
-        self.guard(|this| {
-            this.expect(Step::Begun, Step::Begun, "content_type right after begin")?;
-            let content_type = read_required(this.out.get()?)?;
-            this.step = Step::ContentType;
-            Ok(content_type)
-        })
-    }
-
-    pub fn read_content_encryption_algorithm(&mut self) -> io::Result<AlgorithmIdentifier> {
-        self.guard(|this| {
-            this.expect(
-                Step::ContentType,
-                Step::ContentType,
-                "read_content_encryption_algorithm right after content_type",
-            )?;
-            let algorithm = read_required(this.out.get()?)?;
-            this.step = Step::Algorithm;
-            Ok(algorithm)
-        })
-    }
-
-    pub fn has_content(&mut self) -> io::Result<bool> {
-        self.guard(|this| {
-            this.expect(
-                Step::Algorithm,
-                Step::HasContent,
-                "has_content after read_content_encryption_algorithm",
-            )?;
-            if this.step == Step::Algorithm {
-                this.step = if peek_is(this.out.get()?, &[0x80, 0xA0])? {
-                    Step::HasContent
-                } else {
-                    Step::NoContent
-                };
-            }
-            Ok(this.step == Step::HasContent)
-        })
-    }
-
-    pub fn content_octet(&mut self) -> io::Result<&mut Asn1OctetReader<'a, T>> {
-        const MESSAGE: &str = "content_octet after has_content gives true";
-        if self.step != Step::InContent {
-            self.guard(|this| {
-                this.expect(Step::HasContent, Step::HasContent, MESSAGE)?;
-                this.step = Step::InContent;
-                if let Err(error) = this
-                    .out
-                    .lend(|reader| Asn1OctetReader::new(reader, &[0xA0]))
-                {
-                    this.step = Step::Failed;
-                    return Err(error);
-                }
-                Ok(())
-            })?;
+    /// Checks the SEQUENCE the reader is at, once `read` has given its
+    /// `Begin`. Called once, first. Another tag is `UnexpectedTag`; under DER
+    /// a length not in the DER form is `NotDer`. Variable time: branches only
+    /// on the encoding structure.
+    pub fn init(&mut self) -> io::Result<()> {
+        if self.step != Step::New {
+            return Err(misuse("init once, first"));
         }
-        self.lent(MESSAGE)
-    }
-
-    pub fn end(&mut self) -> io::Result<()> {
-        self.guard(|this| {
-            if this.step != Step::NoContent && this.step != Step::InContent {
-                return Err(misuse(
-                    "end after has_content, and content_octet when it gives true",
-                ));
-            }
-            drain(this.out.get()?)?;
-            this.step = Step::Ended;
-            Ok(())
-        })
-    }
-
-    // 讀寫出錯後停在 Failed，之後都拒絕；呼叫順序錯誤（InvalidInput）什麼都沒動，不算
-    fn guard<V>(&mut self, f: impl FnOnce(&mut Self) -> io::Result<V>) -> io::Result<V> {
-        if self.step == Step::Failed {
-            return Err(failed());
+        let reader = reader_of(&mut self.source)?;
+        if reader.kind() != Some(Kind::Begin) {
+            return Err(misuse("init only after read gives Begin"));
         }
-        let result = f(self);
-        if matches!(&result, Err(error) if error.kind() != io::ErrorKind::InvalidInput) {
-            self.step = Step::Failed;
+        if reader.tag() != tag::SEQUENCE {
+            return Err(Asn1Error::UnexpectedTag.into());
         }
-        result
-    }
-
-    fn expect(&self, from: Step, to: Step, message: &'static str) -> io::Result<()> {
-        if self.step < from || self.step > to {
-            return Err(misuse(message));
+        if self.context.is_der() && !reader.is_der_length() {
+            return Err(Asn1Error::NotDer.into());
         }
+        self.step = Step::Init;
         Ok(())
     }
-}
 
-impl<'a, T: Asn1PeekRead> EncryptedContentInfoReader<'a, T> {
-    fn lent(&mut self, message: &'static str) -> io::Result<&mut Asn1OctetReader<'a, T>> {
-        if self.step == Step::Failed {
-            return Err(super::field::failed());
+    /// The `contentType` field, right after [`init`](Self::init). A SEQUENCE
+    /// that ends first is `UnexpectedEof`. Variable time: branches only on the
+    /// encoding structure.
+    pub fn content_type(&mut self) -> io::Result<Asn1Oid> {
+        if self.step != Step::Init {
+            return Err(misuse("content_type right after init"));
         }
-        self.out.lent().ok_or_else(|| super::field::misuse(message))
+        let content_type = read_field(reader_of(&mut self.source)?, self.context)?;
+        self.step = Step::ContentType;
+        Ok(content_type)
+    }
+
+    /// The `contentEncryptionAlgorithm` field, right after
+    /// [`content_type`](Self::content_type). A SEQUENCE that ends first is
+    /// `UnexpectedEof`. Variable time: branches only on the encoding structure.
+    pub fn content_encryption_algorithm(&mut self) -> io::Result<AlgorithmIdentifier> {
+        if self.step != Step::ContentType {
+            return Err(misuse(
+                "content_encryption_algorithm right after content_type",
+            ));
+        }
+        let algorithm = read_field(reader_of(&mut self.source)?, self.context)?;
+        self.step = Step::Algorithm;
+        Ok(algorithm)
+    }
+
+    /// The `encryptedContent` field as a stream, after
+    /// [`content_encryption_algorithm`](Self::content_encryption_algorithm);
+    /// `None` when it is absent. Every call gives the same stream. Both the
+    /// primitive form `80` and the segmented form `A0` are read; under DER
+    /// the segmented form, or a length not in the DER form, is `NotDer`. An
+    /// element other than `[0]` is `InvalidData`. Variable time: branches only
+    /// on the encoding structure.
+    pub fn content_octet(&mut self) -> io::Result<Option<&mut Asn1OctetReader<R, A>>> {
+        match self.step {
+            Step::Algorithm => self.open_content()?,
+            Step::Content | Step::NoContent => {}
+            _ => {
+                return Err(misuse("content_octet after content_encryption_algorithm"));
+            }
+        }
+        match &mut self.source {
+            Source::Content(octets) => Ok(Some(octets)),
+            _ => Ok(None),
+        }
+    }
+
+    // Reads the element after contentEncryptionAlgorithm and opens it when it is encryptedContent
+    fn open_content(&mut self) -> io::Result<()> {
+        let reader = reader_of(&mut self.source)?;
+        match reader.read()? {
+            Some(Kind::End) => {
+                self.step = Step::NoContent;
+                return Ok(());
+            }
+            Some(kind) => {
+                let found = reader.tag();
+                if found != [0x80] && found != CONTENT {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "elements left after the last field",
+                    ));
+                }
+                if self.context.is_der() && (kind == Kind::Begin || !reader.is_der_length()) {
+                    return Err(Asn1Error::NotDer.into());
+                }
+            }
+            None => return Err(io::ErrorKind::UnexpectedEof.into()),
+        }
+        let Source::Reader(reader) = mem::replace(&mut self.source, Source::Gone) else {
+            return Err(failed());
+        };
+        self.source = Source::Content(Asn1OctetReader::new(reader, CONTENT)?);
+        self.step = Step::Content;
+        Ok(())
+    }
+
+    /// Reads the end of the SEQUENCE and gives back the reader, past this
+    /// value. Called after
+    /// [`content_encryption_algorithm`](Self::content_encryption_algorithm);
+    /// what is left of `encryptedContent`, read or not, is skipped. An element
+    /// after the last field is `InvalidData`. Variable time: branches only on
+    /// the encoding structure.
+    pub fn finish(mut self) -> io::Result<A> {
+        match self.step {
+            Step::Algorithm => self.open_content()?,
+            Step::Content | Step::NoContent => {}
+            _ => {
+                return Err(misuse("finish after content_encryption_algorithm"));
+            }
+        }
+        let mut reader = match self.source {
+            Source::Reader(reader) => reader,
+            Source::Content(octets) => octets.finish()?,
+            Source::Gone => return Err(failed()),
+        };
+        if self.step == Step::Content {
+            match reader.borrow_mut().read()? {
+                Some(Kind::End) => {}
+                Some(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "elements left after the last field",
+                    ));
+                }
+                None => return Err(io::ErrorKind::UnexpectedEof.into()),
+            }
+        }
+        Ok(reader)
     }
 }
 
-impl<'a, T: Asn1PeekRead> Lent<'a, T> for EncryptedContentInfoReader<'a, T> {
-    fn is_ended(&self) -> bool {
-        self.step == Step::Ended
+fn reader_of<R: Read, A: BorrowMut<Asn1Reader<R>>>(
+    source: &mut Source<R, A>,
+) -> io::Result<&mut Asn1Reader<R>> {
+    match source {
+        Source::Reader(reader) => Ok(reader.borrow_mut()),
+        Source::Content(_) => Err(misuse("the reader is lent to encryptedContent")),
+        Source::Gone => Err(failed()),
     }
+}
 
-    fn into_inner(self) -> Option<&'a mut T> {
-        self.out.into_inner()
+// The next element of the SEQUENCE, decoded as a T
+fn read_field<R: Read, T: DecodeInner>(
+    reader: &mut Asn1Reader<R>,
+    context: &mut DecodingContext,
+) -> io::Result<T> {
+    match reader.read()? {
+        Some(Kind::Begin | Kind::Primitive) => T::decode_inner_from_reader(reader, context),
+        _ => Err(io::ErrorKind::UnexpectedEof.into()),
     }
+}
+
+fn misuse(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn failed() -> io::Error {
+    io::Error::other("an earlier read failed")
 }

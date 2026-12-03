@@ -12,6 +12,8 @@ pub mod content;
 pub mod ecc;
 #[cfg(test)]
 mod fixtures;
+/// Streaming readers for the CMS structures.
+pub mod io;
 mod octet_string;
 pub mod params;
 pub mod recipient;
