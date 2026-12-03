@@ -1,0 +1,13 @@
+[package]
+name = "tc_asn1_cms"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CMS (RFC 5652) and CMS ECC (RFC 5753) structures on top of tc_asn1."
+
+[dependencies]
+tc_asn1 = { version = "0.3.0", path = "../tc_asn1" }
+tc_asn1_x500 = { version = "0.3.0", path = "../tc_asn1_x500" }
+tc_asn1_x509 = { version = "0.3.0", path = "../tc_asn1_x509" }
