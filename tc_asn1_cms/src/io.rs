@@ -1,3 +1,5 @@
 mod encrypted_content_info_reader;
+mod encrypted_content_info_writer;
 
 pub use encrypted_content_info_reader::EncryptedContentInfoReader;
+pub use encrypted_content_info_writer::EncryptedContentInfoWriter;
