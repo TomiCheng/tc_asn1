@@ -65,6 +65,9 @@ around them.
   `io` module to the crate root.
 - `Asn1Reader::skip`: passes over the value of the current node, nested
   values included.
+- `io::Asn1SequenceReader`: decodes the fields of a SEQUENCE one after
+  another from the reader, checking the tag and, under DER, the length
+  form; `finish` refuses elements after the last field.
 - `Asn1Any::as_ref` gives the stored element as an `Asn1Ref`, and
   `From<&Asn1Ref>` keeps a borrowed element as an `Asn1Any`.
 

@@ -30,7 +30,6 @@ mod attribute_type_and_value;
 mod directory_string;
 mod name;
 mod relative_distinguished_name;
-mod sequence;
 mod string_prep;
 #[cfg(test)]
 mod test_util;

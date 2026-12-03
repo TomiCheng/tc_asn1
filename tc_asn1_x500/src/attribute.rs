@@ -12,13 +12,13 @@
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
     Asn1Error, Asn1Oid, Asn1Reader, Asn1SetOf, Asn1Writer, Decode, DecodeInner, DecodingContext,
     Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::AttributeValue;
-use crate::sequence;
 
 /// An attribute OID and a non-empty set of values.
 ///
@@ -77,12 +77,10 @@ impl DecodeInner for Attribute {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        sequence::begin(reader, Self::TAG, context)?;
-        sequence::next(reader)?;
-        let oid = Asn1Oid::decode_inner_from_reader(reader, context)?;
-        sequence::next(reader)?;
-        let values = Asn1SetOf::<AttributeValue>::decode_inner_from_reader(reader, context)?;
-        sequence::end(reader)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let oid: Asn1Oid = fields.field(context)?;
+        let values: Asn1SetOf<AttributeValue> = fields.field(context)?;
+        fields.finish()?;
         Self::new(oid, values.into_members())
     }
 }

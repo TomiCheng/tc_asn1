@@ -16,13 +16,13 @@
 
 use std::io::{self, Read, Write};
 
+use tc_asn1::io::Asn1SequenceReader;
 use tc_asn1::{
     Asn1Ia5String, Asn1Object, Asn1Oid, Asn1Reader, Asn1Writer, Decode, DecodeInner,
     DecodingContext, Encode, EncodeContent, EncodeTagged, EncodingOptions, Tagged, tag,
 };
 
 use crate::DirectoryString;
-use crate::sequence;
 use crate::string_prep::text_equivalent;
 
 /// The value of an attribute, classified by its identifier.
@@ -206,12 +206,10 @@ impl DecodeInner for AttributeTypeAndValue {
         reader: &mut Asn1Reader<R>,
         context: &mut DecodingContext,
     ) -> io::Result<Self> {
-        sequence::begin(reader, Self::TAG, context)?;
-        sequence::next(reader)?;
-        let attribute_type = Asn1Oid::decode_inner_from_reader(reader, context)?;
-        sequence::next(reader)?;
-        let value = AttributeValue::decode_inner_from_reader(reader, context)?;
-        sequence::end(reader)?;
+        let mut fields = Asn1SequenceReader::new(reader, Self::TAG, context)?;
+        let attribute_type: Asn1Oid = fields.field(context)?;
+        let value: AttributeValue = fields.field(context)?;
+        fields.finish()?;
         Ok(Self {
             attribute_type,
             value,
