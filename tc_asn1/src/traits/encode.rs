@@ -1,14 +1,19 @@
 use std::io::{self, Write};
 
-use crate::{Asn1Writer, EncodeTagged, EncodingOptions};
+use crate::{Asn1Writer, EncodingOptions};
 
 /// Writes a complete TLV under the type's own tag: the method a SEQUENCE
 /// calls for each of its fields and the one callers use directly.
 ///
-/// The two required methods are one-liners forwarding to [`EncodeTagged`]
-/// with [`Tagged::TAG`](crate::Tagged::TAG); they are not provided because
-/// a CHOICE has no single tag and picks one per variant.
-pub trait Encode: EncodeTagged {
+/// A type with a tag of its own also implements [`EncodeTagged`], and the
+/// two required methods are one-liners forwarding to it with
+/// [`Tagged::TAG`](crate::Tagged::TAG). A CHOICE implements only this
+/// trait: each alternative writes its own identifier, and since X.680 does
+/// not allow an IMPLICIT tag on a CHOICE, it has no contents to write under
+/// another one.
+///
+/// [`EncodeTagged`]: crate::EncodeTagged
+pub trait Encode {
     /// The whole TLV, sized by `encoded_len`.
     fn encode_to_vec(&self, rules: &EncodingOptions) -> io::Result<Vec<u8>> {
         let mut writer = Asn1Writer::new(Vec::new());

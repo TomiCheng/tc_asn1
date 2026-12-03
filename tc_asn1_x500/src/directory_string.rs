@@ -22,8 +22,7 @@ use std::io::{self, Read, Write};
 
 use tc_asn1::{
     Asn1Any, Asn1BmpString, Asn1Error, Asn1PrintableString, Asn1Reader, Asn1UniversalString,
-    Asn1Utf8String, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodeContent,
-    EncodeTagged, EncodingOptions, tag,
+    Asn1Utf8String, Asn1Writer, Decode, DecodeInner, DecodingContext, Encode, EncodingOptions, tag,
 };
 
 use crate::string_prep::text_equivalent;
@@ -139,34 +138,6 @@ impl DecodeInner for DirectoryString {
 }
 
 impl Decode for DirectoryString {}
-
-impl EncodeContent for DirectoryString {
-    fn encode_content_to_writer<W: Write>(
-        &self,
-        rules: &EncodingOptions,
-        out: &mut Asn1Writer<W>,
-    ) -> io::Result<()> {
-        match self {
-            Self::PrintableString(s) => s.encode_content_to_writer(rules, out),
-            Self::Utf8String(s) => s.encode_content_to_writer(rules, out),
-            Self::TeletexString(s) => s.encode_content_to_writer(rules, out),
-            Self::BmpString(s) => s.encode_content_to_writer(rules, out),
-            Self::UniversalString(s) => s.encode_content_to_writer(rules, out),
-        }
-    }
-
-    fn content_len(&self, rules: &EncodingOptions) -> u64 {
-        match self {
-            Self::PrintableString(s) => s.content_len(rules),
-            Self::Utf8String(s) => s.content_len(rules),
-            Self::TeletexString(s) => s.content_len(rules),
-            Self::BmpString(s) => s.content_len(rules),
-            Self::UniversalString(s) => s.content_len(rules),
-        }
-    }
-}
-
-impl EncodeTagged for DirectoryString {}
 
 /// Each alternative writes its own identifier.
 impl Encode for DirectoryString {

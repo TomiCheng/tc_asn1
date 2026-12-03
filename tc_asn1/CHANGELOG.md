@@ -43,6 +43,8 @@ around them.
   - `Decode`: `decode` and `decode_der`, plus `decode_from_reader` and
     `decode_der_from_reader`, which take the next value from a reader under
     its options.
+- `Encode` no longer has `EncodeTagged` as a supertrait, so a CHOICE
+  implements `Encode` alone and no IMPLICIT tag can be put on it.
 - Lengths are `u64`: `content_len`, `encoded_len` and `encoded_len_tagged`.
 - `Explicit` and `Implicit` are generic over the value they wrap, as
   `Encode` has generic methods and is no longer dyn-compatible.

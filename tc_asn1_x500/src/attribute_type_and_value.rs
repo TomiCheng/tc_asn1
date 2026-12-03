@@ -101,30 +101,6 @@ impl DecodeInner for AttributeValue {
 
 impl Decode for AttributeValue {}
 
-impl EncodeContent for AttributeValue {
-    fn encode_content_to_writer<W: Write>(
-        &self,
-        rules: &EncodingOptions,
-        out: &mut Asn1Writer<W>,
-    ) -> io::Result<()> {
-        match self {
-            Self::DirectoryString(s) => s.encode_content_to_writer(rules, out),
-            Self::Ia5String(s) => s.encode_content_to_writer(rules, out),
-            Self::Other(object) => object.encode_content_to_writer(rules, out),
-        }
-    }
-
-    fn content_len(&self, rules: &EncodingOptions) -> u64 {
-        match self {
-            Self::DirectoryString(s) => s.content_len(rules),
-            Self::Ia5String(s) => s.content_len(rules),
-            Self::Other(object) => object.content_len(rules),
-        }
-    }
-}
-
-impl EncodeTagged for AttributeValue {}
-
 /// Each alternative writes its own identifier.
 impl Encode for AttributeValue {
     fn encoded_len(&self, rules: &EncodingOptions) -> u64 {
