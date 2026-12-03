@@ -77,7 +77,7 @@ impl<'c, R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<'c, R,
     /// The `contentType` field, right after [`init`](Self::init). A SEQUENCE
     /// that ends first is `UnexpectedEof`. Variable time: branches only on the
     /// encoding structure.
-    pub fn content_type(&mut self) -> io::Result<Asn1Oid> {
+    pub fn read_content_type(&mut self) -> io::Result<Asn1Oid> {
         if self.step != Step::Init {
             return Err(misuse("content_type right after init"));
         }
@@ -87,9 +87,9 @@ impl<'c, R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<'c, R,
     }
 
     /// The `contentEncryptionAlgorithm` field, right after
-    /// [`content_type`](Self::content_type). A SEQUENCE that ends first is
+    /// [`content_type`](Self::read_content_type). A SEQUENCE that ends first is
     /// `UnexpectedEof`. Variable time: branches only on the encoding structure.
-    pub fn content_encryption_algorithm(&mut self) -> io::Result<AlgorithmIdentifier> {
+    pub fn read_content_encryption_algorithm(&mut self) -> io::Result<AlgorithmIdentifier> {
         if self.step != Step::ContentType {
             return Err(misuse(
                 "content_encryption_algorithm right after content_type",
@@ -101,7 +101,7 @@ impl<'c, R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<'c, R,
     }
 
     /// The `encryptedContent` field as a stream, after
-    /// [`content_encryption_algorithm`](Self::content_encryption_algorithm);
+    /// [`content_encryption_algorithm`](Self::read_content_encryption_algorithm);
     /// `None` when it is absent. Every call gives the same stream. Both the
     /// primitive form `80` and the segmented form `A0` are read; under DER
     /// the segmented form, or a length not in the DER form, is `NotDer`. An
@@ -155,7 +155,7 @@ impl<'c, R: Read, A: BorrowMut<Asn1Reader<R>>> EncryptedContentInfoReader<'c, R,
 
     /// Reads the end of the SEQUENCE and gives back the reader, past this
     /// value. Called after
-    /// [`content_encryption_algorithm`](Self::content_encryption_algorithm);
+    /// [`content_encryption_algorithm`](Self::read_content_encryption_algorithm);
     /// what is left of `encryptedContent`, read or not, is skipped. An element
     /// after the last field is `InvalidData`. Variable time: branches only on
     /// the encoding structure.

@@ -116,7 +116,7 @@ fn read_encrypted(
     encrypted: &mut EncryptedContentInfoReader<'_, Cursor<'_>>,
 ) -> io::Result<EncryptedContentInfo> {
     encrypted.begin()?;
-    let content_type = encrypted.content_type()?;
+    let content_type = encrypted.read_content_type()?;
     let mut info =
         EncryptedContentInfo::new(content_type, encrypted.read_content_encryption_algorithm()?);
     if encrypted.has_content()? {
