@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["tc_asn1", "tc_asn1_x500", "tc_asn1_x509", "tc_asn1_cms"]
+members = ["tc_asn1", "tc_asn1_x500", "tc_asn1_x509", "tc_asn1_cms", "tc_asn1_x9"]
 
 [workspace.package]
 edition = "2024"
