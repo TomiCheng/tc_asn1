@@ -34,7 +34,6 @@ use crate::ec::{EcNamedCurve, X9EcParameters};
 /// assert_eq!(value.to_string(), "prime256v1");
 /// # Ok::<(), std::io::Error>(())
 /// ```
-#[non_exhaustive]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 // Keep explicit parameters inline as part of the public value API, without an extra allocation.
 #[allow(clippy::large_enum_variant)]

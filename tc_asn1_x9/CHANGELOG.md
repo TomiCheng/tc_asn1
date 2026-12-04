@@ -26,6 +26,10 @@ Initial release.
 - Fallible constructors return `io::Result`, as in `tc_asn1_x509`, and check
   what decoding checks, so a value built in code encodes as one decoded
   would.
+- `FieldId` and `Basis` are `#[non_exhaustive]`: their alternatives are
+  told apart by OID, so a later revision of X9.62 can add one, and a value
+  decoded as `Other` today would then decode as the new variant.
+  `X962Parameters` is a CHOICE with no extension marker and stays exhaustive.
 - `EcNamedCurve` holds identifiers only. The curve parameters of Bouncy
   Castle's `X962NamedCurves` and `ECNamedCurveTable` are not here.
 - Bouncy Castle's obsolete `DHDomainParameters` and `DHValidationParms` are
