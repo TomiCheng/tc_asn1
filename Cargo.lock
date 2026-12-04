@@ -60,6 +60,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tc_asn1_x9"
+version = "0.1.0"
+dependencies = [
+ "tc_asn1",
+ "tc_zeroize",
+]
+
+[[package]]
 name = "tc_zeroize"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

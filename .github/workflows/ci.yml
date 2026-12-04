@@ -104,7 +104,7 @@ jobs:
       - run: cargo doc --locked --no-deps --all-features
       # Packaged together so each crate is verified against its siblings'
       # local sources, not the releases on crates.io.
-      - run: cargo package --locked -p tc_asn1 -p tc_asn1_x500 -p tc_asn1_x509 -p tc_asn1_cms
+      - run: cargo package --locked -p tc_asn1 -p tc_asn1_x500 -p tc_asn1_x509 -p tc_asn1_cms -p tc_asn1_x9
         env:
           # Keep unpacked package manifests outside rust-cache's build tree.
           CARGO_TARGET_DIR: ${{ runner.temp }}/package
@@ -152,3 +152,7 @@ jobs:
         run: |
           names="$(cargo tree --locked -p tc_asn1_cms --target wasm32-unknown-unknown --edges normal --prefix none | cut -d' ' -f1 | sort -u | paste -sd' ')"
           test "$names" = 'tc_asn1 tc_asn1_cms tc_asn1_x500 tc_asn1_x509'
+      - name: Check tc_asn1_x9 depends only on tc_asn1 and tc_zeroize
+        run: |
+          names="$(cargo tree --locked -p tc_asn1_x9 --target wasm32-unknown-unknown --edges normal --prefix none | cut -d' ' -f1 | sort -u | paste -sd' ')"
+          test "$names" = 'tc_asn1 tc_asn1_x9 tc_zeroize'
