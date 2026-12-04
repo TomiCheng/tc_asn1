@@ -1,0 +1,17 @@
+[package]
+name = "tc_asn1_x9"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "ANSI X9.62 elliptic-curve and X9.42 Diffie-Hellman structures on top of tc_asn1."
+readme = "README.md"
+documentation = "https://docs.rs/tc_asn1_x9"
+keywords = ["x9", "asn1", "ecdsa", "diffie-hellman", "der"]
+categories = ["encoding", "parser-implementations", "cryptography"]
+include = ["src/**", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+tc_asn1 = { version = "0.3.0", path = "../tc_asn1", features = ["zeroize"] }
+tc_zeroize = "0.1.0"
