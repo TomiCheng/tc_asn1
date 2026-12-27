@@ -1,0 +1,20 @@
+[package]
+name = "tc_asn1_pkcs"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "PKCS #1, #3, #5, #7, #8, #9, #10 and #12 structures on top of tc_asn1."
+readme = "README.md"
+documentation = "https://docs.rs/tc_asn1_pkcs"
+keywords = ["pkcs8", "pkcs12", "asn1", "rsa", "der"]
+categories = ["encoding", "parser-implementations", "cryptography"]
+include = ["src/**", "tests/**", "README.md", "CHANGELOG.md", "LICENSE-MIT", "LICENSE-APACHE"]
+
+[dependencies]
+tc_asn1 = { version = "0.3.0", path = "../tc_asn1", features = ["zeroize"] }
+tc_asn1_cms = { version = "0.1.0", path = "../tc_asn1_cms" }
+tc_asn1_x500 = { version = "0.3.0", path = "../tc_asn1_x500" }
+tc_asn1_x509 = { version = "0.3.0", path = "../tc_asn1_x509" }
+tc_zeroize = "0.1.0"
