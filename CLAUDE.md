@@ -28,8 +28,10 @@ are ported to it and require `std` as well.
 `tc_asn1_x500` has no features and depends on `tc_asn1` alone; `tc_asn1_x509`
 depends on `tc_asn1` and `tc_asn1_x500`, and its optional `chrono` feature adds
 `chrono` and turns on `tc_asn1`'s; `tc_asn1_cms` has no features and depends
-on the other three; `tc_asn1_x9` has no features and depends on `tc_asn1`
-alone, with its `zeroize` feature on, so `tc_zeroize` comes too — CI
+on those three; `tc_asn1_x9` has no features and depends on `tc_asn1`
+alone, with its `zeroize` feature on, so `tc_zeroize` comes too;
+`tc_asn1_pkcs` has no features and depends on `tc_asn1`, also with `zeroize`
+on, `tc_asn1_x500`, `tc_asn1_x509` and `tc_asn1_cms` — CI
 enforces each with `cargo tree` on the `wasm32-unknown-unknown` target. `tc_asn1_x509`'s
 `Time` is the RFC 5280 profile: it refuses a GeneralizedTime with fractional
 seconds, which `tc_asn1` accepts, and writes its times to the second. The codec carries no protocol knowledge: OIDs, attribute types,
@@ -65,7 +67,8 @@ doctests carry the executable examples, and CI runs `cargo doc` with
 `RUSTDOCFLAGS: -D warnings`. An additive public API change belongs in the crate
 README's contract tables — "Tool types" and "Universal types" in
 `tc_asn1/README.md`, "Types" in `tc_asn1_x500/README.md`,
-`tc_asn1_x509/README.md` and `tc_asn1_x9/README.md` — and in the
+`tc_asn1_x509/README.md`, `tc_asn1_x9/README.md` and
+`tc_asn1_pkcs/README.md` — and in the
 changelog, not only in the code.
 
 Work happens on `feat/*` branches off `develop`; pull requests target `develop`,
